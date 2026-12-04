@@ -743,7 +743,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, reactive, onMounted } from 'vue'
+import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
@@ -1117,7 +1117,11 @@ const loadApiKeys = async () => {
   }
 }
 
+let statsReqSeq = 0
+
 const loadUsageStats = async () => {
+  const seq = ++statsReqSeq
+  usageStats.value = null
   void loadModelOptions()
   try {
     const stats = await usageAPI.getStats({
@@ -1125,8 +1129,10 @@ const loadUsageStats = async () => {
       start_date: filters.value.start_date || startDate.value,
       end_date: filters.value.end_date || endDate.value
     })
+    if (seq !== statsReqSeq) return
     usageStats.value = stats
   } catch (error) {
+    if (seq !== statsReqSeq) return
     console.error('Failed to load usage stats:', error)
   }
 }
@@ -1377,6 +1383,7 @@ const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_use
 
 const errorRows = ref<UserErrorRequest[]>([])
 const errorLoading = ref(false)
+let errorReqSeq = 0
 const errorPage = ref(1)
 const errorPageSize = ref(20)
 const errorTotal = ref(0)
@@ -1391,10 +1398,18 @@ const errorFilter = ref<{
 
 const applyErrorFilters = () => {
   errorPage.value = 1
-  loadErrors()
+  if (activeTab.value === 'errors') {
+    loadErrors()
+  } else {
+    ++errorReqSeq
+    errorLoading.value = false
+    errorRows.value = []
+    errorTotal.value = 0
+  }
 }
 
 const loadErrors = async () => {
+  const seq = ++errorReqSeq
   errorLoading.value = true
   try {
     const resp = await usageAPI.listMyErrorRequests({
@@ -1409,13 +1424,17 @@ const loadErrors = async () => {
       sort_by: errorSortBy.value,
       sort_order: errorSortOrder.value,
     })
+    if (seq !== errorReqSeq) return
     errorRows.value = resp.items
     errorTotal.value = resp.total
   } catch (error) {
+    if (seq !== errorReqSeq) return
+    errorRows.value = []
+    errorTotal.value = 0
     console.error('[UsageView] loadErrors failed:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errorLoading.value = false
+    if (seq === errorReqSeq) errorLoading.value = false
   }
 }
 
@@ -1438,5 +1457,10 @@ onMounted(() => {
   loadApiKeys()
   loadUsageLogs()
   loadUsageStats()
+})
+
+onUnmounted(() => {
+  ++statsReqSeq
+  ++errorReqSeq
 })
 </script>

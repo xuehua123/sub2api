@@ -296,11 +296,11 @@
                 <div class="flex items-center gap-1.5">
                   <span class="text-gray-500 dark:text-gray-400">{{ t('keys.today') }}:</span>
                   <span
-                    v-if="usageLoading && !usageStats[row.id]"
+                    v-if="usageLoading"
                     data-test="usage-pending"
                     class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600"
                   />
-                  <div v-else class="flex flex-col items-start">
+                  <div v-else-if="usageStats[row.id]" class="flex flex-col items-start">
                     <span class="font-medium text-gray-900 dark:text-white">
                       {{ formatUsageUSD(apiKeyUsageCost(row, 'today')) }}
                     </span>
@@ -311,16 +311,17 @@
                       ≈ {{ apiKeyUsageCnyText(row, 'today') }}
                     </span>
                   </div>
+                  <span v-else :title="t('usage.statsUnavailable')">—</span>
                 </div>
               </div>
               <div class="mt-1.5">
                 <div class="flex items-center gap-1.5">
                   <span class="text-gray-500 dark:text-gray-400">{{ t('keys.total') }}:</span>
                   <span
-                    v-if="usageLoading && !usageStats[row.id]"
+                    v-if="usageLoading"
                     class="inline-block h-3 w-14 animate-pulse rounded bg-gray-200 dark:bg-dark-600"
                   />
-                  <div v-else class="flex flex-col items-start">
+                  <div v-else-if="usageStats[row.id]" class="flex flex-col items-start">
                     <span class="font-medium text-gray-900 dark:text-white">
                       {{ formatUsageUSD(apiKeyUsageCost(row, 'total')) }}
                     </span>
@@ -331,6 +332,7 @@
                       ≈ {{ apiKeyUsageCnyText(row, 'total') }}
                     </span>
                   </div>
+                  <span v-else :title="t('usage.statsUnavailable')">—</span>
                 </div>
               </div>
               <!-- Quota progress (if quota is set) -->
@@ -2476,6 +2478,7 @@ const loadApiKeys = async () => {
   abortController = controller
   const { signal } = controller
   loading.value = true
+  usageStats.value = {}
   usageLoading.value = false
   try {
     // Build filters

@@ -507,6 +507,9 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		if clientDisconnected {
 			return false
 		}
+		if stripped, ok := stripOpenAISafetyReviewDetailsForClient(message); ok {
+			message = stripped
+		}
 		frame := make([]byte, 0, len(message)+8)
 		frame = append(frame, "data: "...)
 		frame = append(frame, message...)
@@ -848,10 +851,11 @@ readLoop:
 			responseID = strings.TrimSpace(gjson.GetBytes(finalResponse, "id").String())
 		}
 
+		sanitizedFinalResponse := stripOpenAISafetyReviewDetailsFromFailedResponseForClient(finalResponse)
 		c.Status(http.StatusOK)
 		c.Header("Content-Type", "application/json")
-		written, writeErr := c.Writer.Write(finalResponse)
-		if writeErr == nil && written == len(finalResponse) {
+		written, writeErr := c.Writer.Write(sanitizedFinalResponse)
+		if writeErr == nil && written == len(sanitizedFinalResponse) {
 			wroteDownstream = true
 			terminalDelivered = true
 		} else {
