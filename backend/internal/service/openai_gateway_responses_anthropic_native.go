@@ -141,10 +141,11 @@ func (s *OpenAIGatewayService) forwardResponsesViaNativeAnthropic(
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
+	cachedTokensInInput := account.AnthropicCachedTokensInInput()
 	if clientStream {
-		return s.handleResponsesStreamingFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
+		return s.handleResponsesStreamingFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping, cachedTokensInInput)
 	}
-	return s.handleResponsesBufferedFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping)
+	return s.handleResponsesBufferedFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping, cachedTokensInInput)
 }
 
 // handleResponsesBufferedFromNativeAnthropic reads Anthropic SSE events, assembles
@@ -158,6 +159,20 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 	reasoningEffort *string,
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
+) (*OpenAIForwardResult, error) {
+	return s.handleResponsesBufferedFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping, false)
+}
+
+func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropicWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	clientToolMapping apicompat.ResponsesClientToolMapping,
+	cachedTokensInInput bool,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
@@ -237,11 +252,11 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 
 		if event.Type == "message_start" && event.Message != nil {
 			finalResp = event.Message
-			mergeAnthropicUsage(&usage, event.Message.Usage)
+			mergeAnthropicUsageWithOptions(&usage, event.Message.Usage, cachedTokensInInput)
 		}
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
-				mergeAnthropicUsage(&usage, *event.Usage)
+				mergeAnthropicUsageWithOptions(&usage, *event.Usage, cachedTokensInInput)
 			}
 			if event.Delta != nil && event.Delta.StopReason != "" && finalResp != nil {
 				finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
@@ -332,6 +347,20 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
 ) (*OpenAIForwardResult, error) {
+	return s.handleResponsesStreamingFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, clientToolMapping, false)
+}
+
+func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropicWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	clientToolMapping apicompat.ResponsesClientToolMapping,
+	cachedTokensInInput bool,
+) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
 	if s.responseHeaderFilter != nil {
@@ -415,10 +444,10 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 		}
 
 		if event.Type == "message_delta" && event.Usage != nil {
-			mergeAnthropicUsage(&usage, *event.Usage)
+			mergeAnthropicUsageWithOptions(&usage, *event.Usage, cachedTokensInInput)
 		}
 		if event.Type == "message_start" && event.Message != nil {
-			mergeAnthropicUsage(&usage, event.Message.Usage)
+			mergeAnthropicUsageWithOptions(&usage, event.Message.Usage, cachedTokensInInput)
 		}
 
 		// Keep terminal Responses usage aligned with the normalized billing

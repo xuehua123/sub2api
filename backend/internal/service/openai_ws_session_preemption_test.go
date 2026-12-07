@@ -534,3 +534,43 @@ func TestOpenAIWSIngressSessionPreemptionClaimsRemoteOwnerByExecutionScope(t *te
 	require.True(t, scoped, "remote owner must be claimed under the execution scope")
 	require.False(t, legacyKeyed, "remote owner must not be claimed under the legacy session hash")
 }
+
+func TestOpenAIWSIngressSessionPreemptionCleanupDisarmsFailoverReRegister(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stub := &openAIWSSessionPreemptCacheStub{}
+	svc := &OpenAIGatewayService{cache: stub}
+	acc1 := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	acc2 := &Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	firstMessage := []byte(`{"type":"response.create","input":"hello"}`)
+	closer := &openAIWSPreemptCloseRecorder{closed: make(chan struct{})}
+
+	firstCtx, firstCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemptionWithClient(
+		context.Background(), newOpenAIWSPreemptCodexContext(11, "thread-failover"), acc1, firstMessage, closer,
+	)
+	require.True(t, armed)
+
+	// Simulate cross-account failover: cleanup attempt 1 before registering attempt 2.
+	firstCleanup()
+	require.False(t, isOpenAIWSSessionPreempted(firstCtx), "voluntary cleanup must not mark attempt preempted")
+
+	secondCtx, secondCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemptionWithClient(
+		context.Background(), newOpenAIWSPreemptCodexContext(11, "thread-failover"), acc2, firstMessage, closer,
+	)
+	require.True(t, armed)
+	defer secondCleanup()
+	require.False(t, isOpenAIWSSessionPreempted(secondCtx))
+
+	closer.mu.Lock()
+	require.Empty(t, closer.codes, "failover re-registration after cleanup must not close live client wsConn")
+	closer.mu.Unlock()
+
+	// When preempted by a newer connection before cleanup runs, IsOpenAIWSSessionPreempted
+	// must remain true even immediately after cleanup calls cancel(nil).
+	_, thirdCleanup, armed := svc.BeginOpenAIWSIngressSessionPreemptionWithClient(
+		context.Background(), newOpenAIWSPreemptCodexContext(11, "thread-failover"), acc1, firstMessage, nil,
+	)
+	require.True(t, armed)
+	defer thirdCleanup()
+	secondCleanup()
+	require.True(t, IsOpenAIWSSessionPreempted(secondCtx), "preempted state must survive cleanup cancel(nil)")
+}

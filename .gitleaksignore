@@ -260,3 +260,11 @@ worktree/backend/internal/service/openai_opencode_session_test.go:generic-api-ke
 
 # Upstream v0.2.26 memory-retention fixture: synthetic repeated-x request body.
 85cf1143326b8f6d4b9d3fd17b24b1b955e14de4:backend/internal/service/openai_opencode_session_test.go:generic-api-key:225
+
+# Upstream v0.2.28 synthetic unit-test fixtures (sk-taken-key placeholder and Gemini list pageToken).
+index/backend/internal/service/api_key_service_custom_key_test.go:generic-api-key:95
+worktree/backend/internal/service/api_key_service_custom_key_test.go:generic-api-key:95
+c678e772af21160efc875ef73bde29f4af594480:backend/internal/service/api_key_service_custom_key_test.go:generic-api-key:95
+index/backend/internal/service/gemini_models_endpoints_test.go:generic-api-key:245
+worktree/backend/internal/service/gemini_models_endpoints_test.go:generic-api-key:245
+08fdfa61d8155c13356c7e859a2b7b738d83a144:backend/internal/service/gemini_models_endpoints_test.go:generic-api-key:245

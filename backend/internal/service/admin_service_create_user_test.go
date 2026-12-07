@@ -179,7 +179,7 @@ func TestAdminService_CreateUser_SnapshotsDefaultPlatformQuotas(t *testing.T) {
 	}}, &config.Config{})
 	svc := NewAdminService(
 		nil, users, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-		settings, nil, nil, nil, nil, nil, nil, nil, nil, nil, quotas,
+		settings, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, quotas,
 	)
 
 	user, err := svc.CreateUser(context.Background(), &CreateUserInput{

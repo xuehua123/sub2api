@@ -471,6 +471,45 @@ func (c *gatewayCache) getCodexTurnStateTTL(ctx context.Context, redisKey string
 	return ttl, true, nil
 }
 
+var _ service.GeminiResponsesStateCache = (*gatewayCache)(nil)
+
+const (
+	geminiResponsesStatePrefix     = "gemini_responses_state:"
+	geminiResponsesStateDefaultTTL = 24 * time.Hour
+)
+
+func (c *gatewayCache) SetGeminiResponsesState(ctx context.Context, responseID string, payload []byte, ttl time.Duration) error {
+	if c == nil || c.rdb == nil {
+		return errors.New("gateway cache unavailable")
+	}
+	responseID = strings.TrimSpace(responseID)
+	if responseID == "" || len(payload) == 0 {
+		return nil
+	}
+	if ttl <= 0 {
+		ttl = geminiResponsesStateDefaultTTL
+	}
+	return c.rdb.Set(ctx, geminiResponsesStatePrefix+responseID, payload, ttl).Err()
+}
+
+func (c *gatewayCache) GetGeminiResponsesState(ctx context.Context, responseID string) ([]byte, error) {
+	if c == nil || c.rdb == nil {
+		return nil, errors.New("gateway cache unavailable")
+	}
+	responseID = strings.TrimSpace(responseID)
+	if responseID == "" {
+		return nil, service.ErrGeminiResponsesStateNotFound
+	}
+	val, err := c.rdb.Get(ctx, geminiResponsesStatePrefix+responseID).Bytes()
+	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return nil, service.ErrGeminiResponsesStateNotFound
+		}
+		return nil, err
+	}
+	return val, nil
+}
+
 const reasoningContentPrefix = "reasoning_content:"
 
 // reasoningContentDefaultTTL 是 reasoning 缓存的默认过期时间。Codex 会话可能

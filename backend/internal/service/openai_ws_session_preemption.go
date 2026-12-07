@@ -257,6 +257,10 @@ func (s *OpenAIGatewayService) beginOpenAIWSSessionPreemptContext(
 	}
 
 	return preemptCtx, func() {
+		// Disarm preemption before stopping/deleting ownership so an in-flight
+		// Redis refresh or racing replacement cannot close a live wsConn during
+		// mid-connection failover cleanup.
+		preemptOnce.Do(func() {})
 		stopWatch()
 		cleanupLocal()
 		if remoteClaimed {
@@ -335,6 +339,13 @@ func (s *OpenAIGatewayService) watchOpenAIWSSessionPreemptOwner(ctx context.Cont
 					openAIWSSessionPreemptOwnerTTL,
 				)
 				cancel()
+				select {
+				case <-stopCh:
+					return
+				case <-ctx.Done():
+					return
+				default:
+				}
 				if err == nil && !owned {
 					onLost()
 					return
@@ -343,6 +354,14 @@ func (s *OpenAIGatewayService) watchOpenAIWSSessionPreemptOwner(ctx context.Cont
 		}
 	}()
 	return func() { once.Do(func() { close(stopCh) }) }
+}
+
+// IsOpenAIWSSessionPreempted reports whether ctx belongs to an OpenAI ingress
+// WebSocket attempt that has already been preempted (including during the
+// close-frame grace window before context cancellation completes, and after
+// cleanup calls cancel(nil)).
+func IsOpenAIWSSessionPreempted(ctx context.Context) bool {
+	return isOpenAIWSSessionPreempted(ctx)
 }
 
 func isOpenAIWSSessionPreempted(ctx context.Context) bool {

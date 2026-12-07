@@ -5,6 +5,8 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -27,6 +29,7 @@ type paymentOrderLifecycleQueryProvider struct {
 	cancelCalls       int
 	responses         []*payment.QueryOrderResponse
 	resp              *payment.QueryOrderResponse
+	queryErr          error
 }
 
 type paymentOrderLifecycleRedeemRepo struct {
@@ -59,6 +62,9 @@ func (p *paymentOrderLifecycleQueryProvider) CreatePayment(context.Context, paym
 func (p *paymentOrderLifecycleQueryProvider) QueryOrder(_ context.Context, tradeNo string) (*payment.QueryOrderResponse, error) {
 	p.lastQueryTradeNo = tradeNo
 	p.queryCalls++
+	if p.queryErr != nil {
+		return nil, p.queryErr
+	}
 	if len(p.responses) > 0 {
 		resp := p.responses[0]
 		if len(p.responses) > 1 {
@@ -863,4 +869,208 @@ func newPaymentOrderLifecycleTestClient(t *testing.T) *dbent.Client {
 	client := enttest.NewClient(t, enttest.WithOptions(dbent.Driver(drv)))
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+// Reproduces a production incident: the upstream status query failed with
+// "connection reset by peer" right at expiry, and the order was expired
+// without knowing whether it had been paid.
+func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("expire-query-failed@example.com").
+		SetPasswordHash("hash").
+		SetUsername("expire-query-failed-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	createOrder := func(outTradeNo string, expiresAt time.Time) *dbent.PaymentOrder {
+		order, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetAmount(100).
+			SetPayAmount(100).
+			SetFeeRate(0).
+			SetRechargeCode("RC-" + outTradeNo).
+			SetOutTradeNo(outTradeNo).
+			SetPaymentType(payment.TypeAlipay).
+			SetPaymentTradeNo("").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusPending).
+			SetExpiresAt(expiresAt).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("api.example.com").
+			Save(ctx)
+		require.NoError(t, err)
+		return order
+	}
+	justTimedOut := createOrder("sub2_expire_query_failed_recent", time.Now().Add(-time.Minute))
+	longTimedOut := createOrder("sub2_expire_query_failed_old", time.Now().Add(-paymentExpiryQueryRetryWindow-time.Minute))
+
+	registry := payment.NewRegistry()
+	provider := &paymentOrderLifecycleQueryProvider{queryErr: errors.New("read: connection reset by peer")}
+	registry.Register(provider)
+	svc := &PaymentService{entClient: client, registry: registry, providersLoaded: true}
+
+	expired, err := svc.ExpireTimedOutOrders(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, expired)
+	require.Zero(t, provider.cancelCalls, "an order whose upstream status is unknown must not be closed upstream")
+
+	reloaded, err := client.PaymentOrder.Get(ctx, justTimedOut.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloaded.Status, "a failed upstream query must not expire the order")
+
+	reloaded, err = client.PaymentOrder.Get(ctx, longTimedOut.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusExpired, reloaded.Status, "after the retry window the order expires anyway")
+}
+
+func TestCheckPendingLimitIgnoresExpiredPendingOrders(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("pending-limit-expired@example.com").
+		SetPasswordHash("hash").
+		SetUsername("pending-limit-expired-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	createOrder := func(outTradeNo string, expiresAt time.Time) {
+		_, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetAmount(100).
+			SetPayAmount(100).
+			SetFeeRate(0).
+			SetRechargeCode("RC-" + outTradeNo).
+			SetOutTradeNo(outTradeNo).
+			SetPaymentType(payment.TypeAlipay).
+			SetPaymentTradeNo("").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusPending).
+			SetExpiresAt(expiresAt).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("api.example.com").
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	// Timed-out pending orders awaiting upstream query reconciliation must not
+	// lock the user out of creating a new order.
+	createOrder("sub2_pending_expired_1", time.Now().Add(-2*time.Minute))
+	createOrder("sub2_pending_expired_2", time.Now().Add(-time.Minute))
+	createOrder("sub2_pending_active_1", time.Now().Add(10*time.Minute))
+
+	svc := &PaymentService{entClient: client}
+	tx1, err := client.Tx(ctx)
+	require.NoError(t, err)
+	require.NoError(t, svc.checkPendingLimit(ctx, tx1, user.ID, 2))
+	require.NoError(t, tx1.Rollback())
+
+	createOrder("sub2_pending_active_2", time.Now().Add(10*time.Minute))
+	tx2, err := client.Tx(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx2.Rollback() }()
+	err = svc.checkPendingLimit(ctx, tx2, user.ID, 2)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "too_many_pending")
+}
+
+func TestExpireTimedOutOrdersShortCircuitsFailingProviderPerSweep(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("expire-cb@example.com").
+		SetPasswordHash("hash").
+		SetUsername("expire-cb-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	for i := range 5 {
+		_, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetAmount(10).
+			SetPayAmount(10).
+			SetFeeRate(0).
+			SetRechargeCode(fmt.Sprintf("RC-CB-%d", i)).
+			SetOutTradeNo(fmt.Sprintf("sub2_expire_cb_%d", i)).
+			SetPaymentType(payment.TypeAlipay).
+			SetPaymentTradeNo("").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusPending).
+			SetExpiresAt(time.Now().Add(-time.Duration(5-i) * time.Minute)).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("api.example.com").
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	registry := payment.NewRegistry()
+	provider := &paymentOrderLifecycleQueryProvider{queryErr: errors.New("upstream timeout")}
+	registry.Register(provider)
+	svc := &PaymentService{entClient: client, registry: registry, providersLoaded: true}
+
+	expired, err := svc.ExpireTimedOutOrders(ctx)
+	require.NoError(t, err)
+	require.Zero(t, expired)
+	require.Equal(t, 3, provider.queryCalls, "sweep should stop querying a provider after 3 consecutive failures")
+}
+
+func TestExpireTimedOutOrdersOldOrdersExpireOnParentCtxAndTripBreaker(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("expire-old-cb@example.com").
+		SetPasswordHash("hash").
+		SetUsername("expire-old-cb-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	for i := range 5 {
+		_, err := client.PaymentOrder.Create().
+			SetUserID(user.ID).
+			SetUserEmail(user.Email).
+			SetUserName(user.Username).
+			SetAmount(10).
+			SetPayAmount(10).
+			SetFeeRate(0).
+			SetRechargeCode(fmt.Sprintf("RC-OLDCB-%d", i)).
+			SetOutTradeNo(fmt.Sprintf("sub2_expire_oldcb_%d", i)).
+			SetPaymentType(payment.TypeAlipay).
+			SetPaymentTradeNo("").
+			SetOrderType(payment.OrderTypeBalance).
+			SetStatus(OrderStatusPending).
+			SetExpiresAt(time.Now().Add(-2*time.Hour - time.Duration(5-i)*time.Minute)).
+			SetClientIP("127.0.0.1").
+			SetSrcHost("api.example.com").
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	registry := payment.NewRegistry()
+	provider := &paymentOrderLifecycleQueryProvider{queryErr: context.DeadlineExceeded}
+	registry.Register(provider)
+	svc := &PaymentService{entClient: client, registry: registry, providersLoaded: true}
+
+	expired, err := svc.ExpireTimedOutOrders(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 3, expired, "orders past 1h retry window must still expire on parent ctx when query times out")
+	require.Equal(t, 3, provider.queryCalls, "breaker must still trip after 3 consecutive query failures on >=1h orders")
+
+	inst := "  inst-1  "
+	alipayKey := "alipay"
+	easypayKey := "easypay"
+	require.Equal(t, "inst:inst-1", paymentOrderExpiryProviderScope(&dbent.PaymentOrder{ProviderInstanceID: &inst, ProviderKey: &alipayKey, PaymentType: "alipay"}))
+	blank := "   "
+	require.Equal(t, "key:easypay", paymentOrderExpiryProviderScope(&dbent.PaymentOrder{ProviderInstanceID: &blank, ProviderKey: &easypayKey, PaymentType: "alipay"}))
+	require.Equal(t, "type:alipay", paymentOrderExpiryProviderScope(&dbent.PaymentOrder{PaymentType: "alipay"}))
 }

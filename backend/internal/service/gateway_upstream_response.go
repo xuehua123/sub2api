@@ -1020,16 +1020,30 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 
 		// 兼容 Kimi cached_tokens → cache_read_input_tokens
+		var rawInputTokens int
+		var hasRawInputTokens bool
 		if eventType == "message_start" {
 			if msg, ok := event["message"].(map[string]any); ok {
 				if u, ok := msg["usage"].(map[string]any); ok {
-					eventChanged = reconcileCachedTokens(u, account.AnthropicCachedTokensInInput()) || eventChanged
+					if v, ok := parseSSEUsageInt(u["input_tokens"]); ok && v > 0 {
+						rawInputTokens, hasRawInputTokens = v, true
+					}
+					subtractCached := account.AnthropicCachedTokensInInput() &&
+						!usage.promptTotalPresent && !usage.promptCacheMissPresent &&
+						!sseUsageHasAuthoritativePromptFields(u)
+					eventChanged = reconcileCachedTokens(u, subtractCached) || eventChanged
 				}
 			}
 		}
 		if eventType == "message_delta" {
 			if u, ok := event["usage"].(map[string]any); ok {
-				eventChanged = reconcileCachedTokens(u, account.AnthropicCachedTokensInInput()) || eventChanged
+				if v, ok := parseSSEUsageInt(u["input_tokens"]); ok && v > 0 {
+					rawInputTokens, hasRawInputTokens = v, true
+				}
+				subtractCached := account.AnthropicCachedTokensInInput() &&
+					!usage.promptTotalPresent && !usage.promptCacheMissPresent &&
+					!sseUsageHasAuthoritativePromptFields(u)
+				eventChanged = reconcileCachedTokens(u, subtractCached) || eventChanged
 			}
 		}
 
@@ -1068,6 +1082,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 
 		usagePatch := s.extractSSEUsagePatch(event)
+		if usagePatch != nil && hasRawInputTokens {
+			usagePatch.rawInputTokens = rawInputTokens
+			usagePatch.hasRawInputTokens = true
+		}
 		if anthropicStreamEventIsTerminal(eventName, dataLine) {
 			sawTerminalEvent = true
 		}
@@ -1239,7 +1257,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						firstTokenMs = &ms
 					}
 					if usagePatch != nil {
-						mergeSSEUsagePatch(usage, usagePatch)
+						mergeSSEUsagePatchWithOptions(usage, usagePatch, account.AnthropicCachedTokensInInput())
 					}
 				}
 
@@ -1349,6 +1367,8 @@ type sseUsagePatch struct {
 	promptCacheMissTokens    *int
 	inputTokens              int
 	hasInputTokens           bool
+	rawInputTokens           int
+	hasRawInputTokens        bool
 	outputTokens             int
 	hasOutputTokens          bool
 	cacheCreationInputTokens int
@@ -1469,13 +1489,41 @@ func applyAnthropicCacheReadAliases(patch *sseUsagePatch, usageObj map[string]an
 	}
 }
 
+func sseUsageHasAuthoritativePromptFields(u map[string]any) bool {
+	if len(u) == 0 {
+		return false
+	}
+	if pt, ok := parseSSEUsageInt(u["prompt_tokens"]); ok && pt > 0 {
+		return true
+	}
+	_, hasMiss := parseSSEUsageInt(u["prompt_cache_miss_tokens"])
+	return hasMiss
+}
+
 func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
+	mergeSSEUsagePatchWithOptions(usage, patch, false)
+}
+
+func mergeSSEUsagePatchWithOptions(usage *ClaudeUsage, patch *sseUsagePatch, cachedTokensInInput bool) {
 	if usage == nil || patch == nil {
 		return
 	}
 
-	if patch.hasInputTokens {
-		usage.InputTokens = patch.inputTokens
+	if (patch.hasInputTokens || patch.hasRawInputTokens) && !usage.promptTotalPresent && !usage.promptCacheMissPresent &&
+		patch.promptTokens <= 0 && patch.promptCacheMissTokens == nil {
+		if patch.hasInputTokens {
+			usage.InputTokens = patch.inputTokens
+		}
+		if cachedTokensInInput {
+			rawIn := patch.inputTokens
+			if patch.hasRawInputTokens {
+				rawIn = patch.rawInputTokens
+			}
+			if rawIn > 0 {
+				usage.rawInclusiveInputTokens = rawIn
+				usage.rawInclusiveInputPresent = true
+			}
+		}
 	}
 	if patch.hasCacheCreationInput && (patch.cacheCreationInputTokens > 0 || usage.CacheCreationInputTokens <= 0) {
 		usage.CacheCreationInputTokens = patch.cacheCreationInputTokens
@@ -1497,6 +1545,9 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 	if (!usage.cacheCreationInputTokensPresent || usage.cacheCreationInputTokensFromDetails || usage.CacheCreationInputTokens <= 0) && (patch.hasCacheCreation5m || patch.hasCacheCreation1h) {
 		usage.CacheCreationInputTokens = max(usage.CacheCreation5mTokens, 0) + max(usage.CacheCreation1hTokens, 0)
 		usage.cacheCreationInputTokensFromDetails = true
+	}
+	if cachedTokensInInput && usage.rawInclusiveInputPresent && !usage.promptTotalPresent && !usage.promptCacheMissPresent && usage.CacheReadInputTokens > 0 {
+		usage.InputTokens = subtractCachedTokens(usage.rawInclusiveInputTokens, usage.CacheReadInputTokens)
 	}
 	normalizeAnthropicPromptTotal(usage, patch.promptTokens, patch.promptCacheMissTokens)
 }
@@ -1616,9 +1667,10 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 
 	mergeRawAnthropicCacheCreationUsage(gjson.GetBytes(body, "usage"), &response.Usage)
 	normalizeAnthropicCompatiblePromptUsage(gjson.GetBytes(body, "usage"), &response.Usage)
+	hasAuthoritativePrompt := response.Usage.promptTotalPresent || response.Usage.promptCacheMissPresent
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens
-	body = reconcileNonStreamingCachedTokens(body, &response.Usage, account.AnthropicCachedTokensInInput())
+	body = reconcileNonStreamingCachedTokens(body, &response.Usage, account.AnthropicCachedTokensInInput() && !hasAuthoritativePrompt)
 
 	// Cache TTL Override: 重写 non-streaming 响应中的 cache_creation 分类。
 	// 账号级设置优先；全局 1h 请求注入开启时，默认把 usage 计费归回 5m。

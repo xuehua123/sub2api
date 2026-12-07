@@ -36,6 +36,9 @@ func (s *GatewayService) ForwardAsResponses(
 	parsed *ParsedRequest,
 ) (*ForwardResult, error) {
 	startTime := time.Now()
+	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
+		return nil, err
+	}
 
 	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
 	if err != nil {
@@ -203,8 +206,31 @@ func (s *GatewayService) ForwardAsResponses(
 			}
 		}
 
-		// Non-failover error: return Responses-formatted error to client
-		writeResponsesError(c, mapUpstreamStatusCode(resp.StatusCode), "server_error", upstreamMsg)
+		// Non-failover error: keep the upstream status in Ops, but do not leak
+		// upstream-only statuses or messages (for example 410 Gone from a
+		// migrated base URL) to the client. Configured passthrough rules win.
+		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			ProxyID:            opsUpstreamProxyID(account),
+			ProxyName:          opsUpstreamProxyName(account),
+			Platform:           account.Platform,
+			AccountID:          account.ID,
+			AccountName:        account.Name,
+			UpstreamStatusCode: resp.StatusCode,
+			UpstreamRequestID:  resp.Header.Get("x-request-id"),
+			Kind:               "http_error",
+			Message:            upstreamMsg,
+		})
+		if status, errType, errMsg, matched := applyErrorPassthroughRule(
+			c, account.Platform, resp.StatusCode, respBody,
+			http.StatusBadGateway, "server_error", "Upstream request failed",
+		); matched {
+			writeResponsesError(c, status, errType, errMsg)
+			return nil, fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
+		}
+
+		statusCode, message := mapCompatClientError(resp.StatusCode, upstreamMsg)
+		writeResponsesError(c, statusCode, "server_error", message)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -215,9 +241,10 @@ func (s *GatewayService) ForwardAsResponses(
 	// 13. Handle normal response (convert Anthropic → Responses)
 	var result *ForwardResult
 	var handleErr error
+	cachedTokensInInput := account.AnthropicCachedTokensInInput()
 	if clientStream {
 		writerSizeBeforeStream := c.Writer.Size()
-		result, handleErr = s.handleResponsesStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
+		result, handleErr = s.handleResponsesStreamingResponseWithOptions(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping, cachedTokensInInput)
 		var sseErr *sseStreamErrorEventError
 		switch {
 		case errors.As(handleErr, &sseErr):
@@ -226,7 +253,7 @@ func (s *GatewayService) ForwardAsResponses(
 			s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 		}
 	} else {
-		result, handleErr = s.handleResponsesBufferedStreamingResponse(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping)
+		result, handleErr = s.handleResponsesBufferedStreamingResponseWithOptions(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping, cachedTokensInInput)
 	}
 
 	return result, handleErr
@@ -308,6 +335,10 @@ func ExtractResponsesReasoningEffortFromBody(body []byte, modelCandidates ...str
 }
 
 func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
+	mergeAnthropicUsageWithOptions(dst, src, false)
+}
+
+func mergeAnthropicUsageWithOptions(dst *ClaudeUsage, src apicompat.AnthropicUsage, cachedTokensInInput bool) {
 	if dst == nil {
 		return
 	}
@@ -332,7 +363,7 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 	// fields. Prefer those authoritative totals or hit/miss buckets over the
 	// overloaded input_tokens field. This covers Kimi's changing stream
 	// semantics as well as GLM/DeepSeek cache aliases.
-	if src.PromptTokens <= 0 && src.PromptCacheHitTokens == nil && src.PromptCacheMissTokens == nil && !dst.promptTotalPresent {
+	if src.PromptTokens <= 0 && src.PromptCacheHitTokens == nil && src.PromptCacheMissTokens == nil && !dst.promptTotalPresent && !dst.promptCacheMissPresent {
 		// Without an authoritative prompt total or miss bucket, input_tokens is
 		// provider-specific: it may already be the uncached bucket, or it may be
 		// a total from an earlier event. Do not infer a subtraction merely because
@@ -340,10 +371,17 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 		// stream uses independent input and cache fields.
 		if src.InputTokens > 0 {
 			dst.InputTokens = src.InputTokens
+			if cachedTokensInInput {
+				dst.rawInclusiveInputTokens = src.InputTokens
+				dst.rawInclusiveInputPresent = true
+			}
 		}
 	}
 	if hasCacheReadTokens && (cacheReadTokens > 0 || dst.CacheReadInputTokens <= 0) {
 		dst.CacheReadInputTokens = cacheReadTokens
+	}
+	if cachedTokensInInput && dst.rawInclusiveInputPresent && !dst.promptTotalPresent && !dst.promptCacheMissPresent {
+		dst.InputTokens = subtractCachedTokens(dst.rawInclusiveInputTokens, dst.CacheReadInputTokens)
 	}
 	normalizeAnthropicPromptTotal(dst, src.PromptTokens, src.PromptCacheMissTokens)
 	if src.OutputTokens > 0 {
@@ -358,14 +396,19 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptCacheMissTokens *int) {
 	if promptCacheMissTokens != nil {
 		usage.promptTotalPresent = false
+		usage.promptCacheMissPresent = true
+		usage.rawInclusiveInputPresent = false
 		usage.InputTokens = max(*promptCacheMissTokens, 0)
 		return
 	}
 	if promptTokens > 0 {
 		usage.promptTotalTokens = promptTokens
 		usage.promptTotalPresent = true
+		usage.promptCacheMissPresent = false
+		usage.rawInclusiveInputPresent = false
 	}
 	if usage.promptTotalPresent {
+		usage.rawInclusiveInputPresent = false
 		usage.InputTokens = max(usage.promptTotalTokens-usage.CacheReadInputTokens-usage.CacheCreationInputTokens, 0)
 	}
 }
@@ -459,6 +502,19 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
 ) (*ForwardResult, error) {
+	return s.handleResponsesBufferedStreamingResponseWithOptions(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping, false)
+}
+
+func (s *GatewayService) handleResponsesBufferedStreamingResponseWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	originalModel string,
+	mappedModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	clientToolMapping apicompat.ResponsesClientToolMapping,
+	cachedTokensInInput bool,
+) (*ForwardResult, error) {
 	observer := beginUpstreamResponseModelObservation(c)
 	requestID := resp.Header.Get("x-request-id")
 
@@ -511,13 +567,13 @@ func (s *GatewayService) handleResponsesBufferedStreamingResponse(
 		// message_start carries the initial response structure
 		if event.Type == "message_start" && event.Message != nil {
 			finalResp = event.Message
-			mergeAnthropicUsage(&usage, event.Message.Usage)
+			mergeAnthropicUsageWithOptions(&usage, event.Message.Usage, cachedTokensInInput)
 		}
 
 		// message_delta carries final usage and stop_reason
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
-				mergeAnthropicUsage(&usage, *event.Usage)
+				mergeAnthropicUsageWithOptions(&usage, *event.Usage, cachedTokensInInput)
 			}
 			if event.Delta != nil && event.Delta.StopReason != "" && finalResp != nil {
 				finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
@@ -621,6 +677,19 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	startTime time.Time,
 	clientToolMapping apicompat.ResponsesClientToolMapping,
 ) (*ForwardResult, error) {
+	return s.handleResponsesStreamingResponseWithOptions(resp, c, originalModel, mappedModel, reasoningEffort, startTime, clientToolMapping, false)
+}
+
+func (s *GatewayService) handleResponsesStreamingResponseWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	originalModel string,
+	mappedModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	clientToolMapping apicompat.ResponsesClientToolMapping,
+	cachedTokensInInput bool,
+) (*ForwardResult, error) {
 	observer := beginUpstreamResponseModelObservation(c)
 	requestID := resp.Header.Get("x-request-id")
 
@@ -678,11 +747,11 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 		// Extract usage from message_delta
 		if event.Type == "message_delta" && event.Usage != nil {
-			mergeAnthropicUsage(&usage, *event.Usage)
+			mergeAnthropicUsageWithOptions(&usage, *event.Usage, cachedTokensInInput)
 		}
 		// Also capture usage from message_start
 		if event.Type == "message_start" && event.Message != nil {
-			mergeAnthropicUsage(&usage, event.Message.Usage)
+			mergeAnthropicUsageWithOptions(&usage, event.Message.Usage, cachedTokensInInput)
 		}
 		if stream.clientDisconnected {
 			return
@@ -837,4 +906,23 @@ func mapUpstreamStatusCode(code int) int {
 		return http.StatusBadGateway
 	}
 	return code
+}
+
+// mapCompatClientError maps a non-failover upstream error to the client-facing
+// status and message for the Chat Completions and Responses compatibility
+// entrypoints.
+//
+// Statuses that describe the caller's own request (400/404/413/422) keep their
+// status and sanitized upstream message. Every other status - notably 410 Gone
+// from a migrated upstream base URL - is an account/upstream-level condition:
+// it is collapsed into a generic 502 so these entrypoints match /v1/messages
+// and do not expose upstream migration hints.
+func mapCompatClientError(statusCode int, upstreamMessage string) (int, string) {
+	switch statusCode {
+	case http.StatusBadRequest, http.StatusNotFound,
+		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return statusCode, upstreamMessage
+	default:
+		return http.StatusBadGateway, "Upstream request failed"
+	}
 }

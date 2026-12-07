@@ -300,14 +300,21 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	token string,
 ) (*http.Request, []byte, error) {
 	body = stripDeferredToolCacheControl(body)
+	// 与 buildUpstreamRequest 同源的 base 协议化：CN/多协议账号按协议 base 拼
+	// /v1/messages（无 ?beta=true）；classic anthropic 保持
+	// GetBaseURL()+"/v1/messages?beta=true"。认证 / clamp 与本次实际选用的 base 同源。
 	targetURL := claudeAPIURL
 	baseURL := getAnthropicGatewayBaseURL(account)
-	if baseURL != "" {
-		validatedURL, err := s.validateUpstreamBaseURL(baseURL)
+	if account.Type == AccountTypeAPIKey {
+		protocolTargetURL, err := s.anthropicUpstreamTargetURL(account, "/v1/messages")
 		if err != nil {
 			return nil, nil, err
 		}
-		targetURL = buildAnthropicMessagesURL(validatedURL)
+		if protocolTargetURL != "" {
+			targetURL = protocolTargetURL
+		} else if account.Platform != PlatformAnthropic {
+			return nil, nil, fmt.Errorf("account %d (%s) has no anthropic base url and cannot default to api.anthropic.com", account.ID, account.Platform)
+		}
 	}
 
 	// 能力维度 body sanitize：透传路径上 anthropic-beta header 原样透传客户端值，
@@ -672,7 +679,7 @@ func parseSSEUsagePassthroughWithOptions(data string, usage *ClaudeUsage, cached
 	case "message_delta":
 		deltaUsage := parsed.Get("usage")
 		if deltaUsage.Exists() {
-			if v := deltaUsage.Get("input_tokens").Int(); v > 0 {
+			if v := deltaUsage.Get("input_tokens").Int(); v > 0 && !usage.promptTotalPresent && !usage.promptCacheMissPresent {
 				usage.InputTokens = int(v)
 				shouldNormalizeCachedInput = true
 			}
@@ -697,8 +704,9 @@ func parseSSEUsagePassthroughWithOptions(data string, usage *ClaudeUsage, cached
 			usage.CacheReadInputTokens = int(cached)
 		}
 	}
-	if cachedTokensInInput && shouldNormalizeCachedInput && usage.CacheReadInputTokens > 0 {
-		usage.InputTokens = subtractCachedTokens(usage.InputTokens, usage.CacheReadInputTokens)
+	if cachedTokensInInput && shouldNormalizeCachedInput && !usage.promptTotalPresent && !usage.promptCacheMissPresent {
+		usage.rawInclusiveInputTokens = usage.InputTokens
+		usage.rawInclusiveInputPresent = true
 	}
 
 	// Kimi's Anthropic-compatible stream uses input_tokens with two meanings:
@@ -720,6 +728,9 @@ func parseSSEUsagePassthroughWithOptions(data string, usage *ClaudeUsage, cached
 				break
 			}
 		}
+	}
+	if cachedTokensInInput && usage.rawInclusiveInputPresent && !usage.promptTotalPresent && !usage.promptCacheMissPresent && usageNode.Exists() && usage.CacheReadInputTokens > 0 {
+		usage.InputTokens = subtractCachedTokens(usage.rawInclusiveInputTokens, usage.CacheReadInputTokens)
 	}
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
 }

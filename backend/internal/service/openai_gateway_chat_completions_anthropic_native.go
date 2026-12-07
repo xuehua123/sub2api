@@ -82,6 +82,8 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	anthropicReq.Stream = true
 	reqStream := true
 
+	applyChatCompletionsAnthropicAutoCache(account, upstreamModel, body, anthropicReq)
+
 	logger.L().Debug("openai chat_completions: forwarding via native anthropic endpoint",
 		zap.Int64("account_id", account.ID),
 		zap.String("original_model", originalModel),
@@ -141,10 +143,11 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	reasoningEffort := NormalizeClaudeOutputEffort(gjson.GetBytes(forwardedBody, "output_config.effort").String())
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, forwardedBody, upstreamModel)
 
+	cachedTokensInInput := account.AnthropicCachedTokensInInput()
 	if clientStream {
-		return s.handleCCStreamingFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime)
+		return s.handleCCStreamingFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, cachedTokensInInput)
 	}
-	return s.handleCCBufferedFromNativeAnthropic(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime)
+	return s.handleCCBufferedFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, cachedTokensInInput)
 }
 
 // handleCCBufferedFromNativeAnthropic reads Anthropic SSE events, assembles the
@@ -157,6 +160,19 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	upstreamModel string,
 	reasoningEffort *string,
 	startTime time.Time,
+) (*OpenAIForwardResult, error) {
+	return s.handleCCBufferedFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, false)
+}
+
+func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropicWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	cachedTokensInInput bool,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
@@ -237,11 +253,11 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 
 		if event.Type == "message_start" && event.Message != nil {
 			finalResp = event.Message
-			mergeAnthropicUsage(&usage, event.Message.Usage)
+			mergeAnthropicUsageWithOptions(&usage, event.Message.Usage, cachedTokensInInput)
 		}
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
-				mergeAnthropicUsage(&usage, *event.Usage)
+				mergeAnthropicUsageWithOptions(&usage, *event.Usage, cachedTokensInInput)
 			}
 			if event.Delta != nil && event.Delta.StopReason != "" && finalResp != nil {
 				finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
@@ -321,6 +337,19 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	upstreamModel string,
 	reasoningEffort *string,
 	startTime time.Time,
+) (*OpenAIForwardResult, error) {
+	return s.handleCCStreamingFromNativeAnthropicWithOptions(resp, c, originalModel, billingModel, upstreamModel, reasoningEffort, startTime, false)
+}
+
+func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropicWithOptions(
+	resp *http.Response,
+	c *gin.Context,
+	originalModel string,
+	billingModel string,
+	upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	cachedTokensInInput bool,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
@@ -422,10 +451,10 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 
 		// usage 恒累计（含客户端断开后的排水阶段，payg 上游照常计费）。
 		if event.Type == "message_delta" && event.Usage != nil {
-			mergeAnthropicUsage(&usage, *event.Usage)
+			mergeAnthropicUsageWithOptions(&usage, *event.Usage, cachedTokensInInput)
 		}
 		if event.Type == "message_start" && event.Message != nil {
-			mergeAnthropicUsage(&usage, event.Message.Usage)
+			mergeAnthropicUsageWithOptions(&usage, event.Message.Usage, cachedTokensInInput)
 		}
 
 		// Keep the outward Responses/Chat usage on the same normalized buckets used

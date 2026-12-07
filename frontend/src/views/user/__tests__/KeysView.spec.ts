@@ -107,7 +107,8 @@ const TablePageLayoutStub = defineComponent({
 })
 const BaseDialogStub = defineComponent({
   props: { show: Boolean },
-  template: '<div v-if="show"><slot /><slot name="footer" /></div>',
+  emits: ['close'],
+  template: '<div v-if="show" role="dialog"><button data-test="close-dialog" type="button" @click="$emit(\'close\')">close</button><slot /><slot name="footer" /></div>',
 })
 const DataTableStub = defineComponent({
   name: 'DataTable',
@@ -146,6 +147,7 @@ const DataTableStub = defineComponent({
         >
           <slot name="cell-last_used_ip" :value="row.last_used_ip" :row="row" />
         </div>
+        <slot name="cell-actions" :row="row" />
       </div>
       <slot name="empty" />
     </div>
@@ -695,6 +697,51 @@ describe('KeysView column settings', () => {
     localStorage.clear()
     vi.clearAllMocks()
     storeMocks.isCurrentStep.mockReturnValue(false)
+  })
+
+  it.each([
+    { platform: 'openai', choice: 'codexHttp', app: 'codex', webSocket: false },
+    { platform: 'openai', choice: 'codexWebSocket', app: 'codex', webSocket: true },
+    { platform: 'antigravity', choice: 'geminiCli', app: 'gemini', webSocket: undefined },
+  ] as const)('imports a $platform key to CC Switch after choosing $choice', async ({ platform, choice, app, webSocket }) => {
+    const key = keyFixture({
+      key: 'sk-test-key',
+      group_id: 1,
+      group: baseGroup({ id: 1, name: 'Test group', platform }),
+    })
+    const wrapper = await mountView([baseGroup({ id: 1, name: 'Test group', platform })], [key])
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+
+    try {
+      const importButton = getButtonByText(wrapper, 'keys.importToCcSwitch')
+      await importButton.trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+      await wrapper.get('[data-test="close-dialog"]').trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(open).not.toHaveBeenCalled()
+
+      await importButton.trigger('click')
+      await getButtonByText(wrapper, `keys.ccsClientSelect.${choice}`).trigger('click')
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(open).toHaveBeenCalledWith(expect.stringMatching(/^ccswitch:\/\/v1\/import\?/), '_self')
+      const params = new URL(open.mock.calls[0][0] as string).searchParams
+      expect(params.get('app')).toBe(app)
+
+      if (webSocket === undefined) {
+        expect(params.get('endpoint')).toBe(`${window.location.origin}/antigravity`)
+        expect(params.has('config')).toBe(false)
+      } else {
+        const { config } = JSON.parse(atob(params.get('config') || '')) as { config: string }
+        const [, provider] = config.split('[model_providers.sub2api]\n')
+        expect(provider).toContain(`\nsupports_websockets = ${webSocket}\n`)
+        expect(provider).toContain(`base_url = "${window.location.origin}"`)
+        expect(provider).toContain('experimental_bearer_token = "sk-test-key"')
+      }
+    } finally {
+      open.mockRestore()
+      wrapper.unmount()
+    }
   })
 
   it('keeps entitlement columns visible while hiding low-frequency columns by default', async () => {

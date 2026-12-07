@@ -63,6 +63,10 @@ func (s *quantizedBillingNotifierStub) CheckBalanceAfterDeduction(_ context.Cont
 	s.effects <- quantizedBillingEffect{kind: quantizedBillingEffectBalanceNotification, amount: cost, oldAmount: oldBalance}
 }
 
+func (s *quantizedBillingNotifierStub) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, _ string) {
+	s.CheckBalanceAfterDeduction(ctx, user, oldBalance, cost)
+}
+
 func (s *quantizedBillingNotifierStub) CheckAccountQuotaAfterIncrement(_ context.Context, _ *Account, cost float64, _ *AccountQuotaState) {
 	s.effects <- quantizedBillingEffect{kind: quantizedBillingEffectAccountNotification, amount: cost}
 }
