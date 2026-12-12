@@ -12,7 +12,7 @@
     <meta property="og:title" content="Cursor · 皮皮虾 AI 文档">
     <meta property="og:description" content="选择适合当前网络的端点，按下面的步骤完成接入。">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="../../styles.css?v=20260922-8">
+    <link rel="stylesheet" href="../../styles.css?v=20261212-1">
     <script>// Run before the stylesheet paints. Only a public appearance preference is read.
 (() => {
   document.documentElement.dataset.enhanced = "true";
@@ -27,13 +27,13 @@
       : "light";
 })();
 </script>
-    <script src="../../routes.js?v=20260922-8" defer=""></script>
-    <script src="../../app.js?v=20260922-8" defer=""></script>
-    <script src="../../guides.js?v=20260922-8" defer=""></script>
-    <script src="../../legacy-content.js?v=20260922-8" defer=""></script>
-    <script src="../../articles.js?v=20260922-8" defer=""></script>
-    <script src="../../troubleshooting.js?v=20260922-8" defer=""></script>
-    <script src="../../docs-ui.js?v=20260922-8" defer=""></script>
+    <script src="../../routes.js?v=20261212-1" defer=""></script>
+    <script src="../../app.js?v=20261212-1" defer=""></script>
+    <script src="../../guides.js?v=20261212-1" defer=""></script>
+    <script src="../../legacy-content.js?v=20261212-1" defer=""></script>
+    <script src="../../articles.js?v=20261212-1" defer=""></script>
+    <script src="../../troubleshooting.js?v=20261212-1" defer=""></script>
+    <script src="../../docs-ui.js?v=20261212-1" defer=""></script>
   <meta name="robots" content="index,follow"><meta property="og:url" content="https://doc.psydo.top/guides/cursor/"><meta property="og:image" content="https://doc.psydo.top/assets/social-card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="皮皮虾 AI 开发文档：CCSwitch 接入、API 开发与排障"><meta name="twitter:title" content="Cursor · 皮皮虾 AI 文档"><meta name="twitter:description" content="选择适合当前网络的端点，按下面的步骤完成接入。"><meta name="twitter:image" content="https://doc.psydo.top/assets/social-card.png"><link rel="canonical" href="https://doc.psydo.top/guides/cursor/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Cursor","description":"选择适合当前网络的端点，按下面的步骤完成接入。","inLanguage":"zh-CN","url":"https://doc.psydo.top/guides/cursor/","publisher":{"@type":"Organization","name":"皮皮虾 AI"},"isPartOf":{"@type":"WebSite","name":"皮皮虾 AI 开发文档","url":"https://doc.psydo.top/"}}</script><style>html:not([data-enhanced]) #open-search,html:not([data-enhanced]) #share-article,html:not([data-enhanced]) .copy-button,html:not([data-enhanced]) .os-selector,html:not([data-enhanced]) #theme-toggle{display:none} @media(max-width:760px){html:not([data-enhanced]) .sidebar{display:block;position:static;width:auto;height:auto;max-height:none;box-shadow:none}html:not([data-enhanced]) .right-rail{order:0}}</style></head>
   <body>
     <a class="skip" href="#article">跳到正文</a>
@@ -60,7 +60,7 @@
         <div class="article-toolbar">
           <span id="breadcrumb">工具接入 / Cursor</span><button id="share-article" type="button">复制本页链接 ↗</button>
         </div>
-        <article id="article" tabindex="-1"><p class="eyebrow">工具接入</p><h1>Cursor</h1><p class="article-description">选择适合当前网络的端点，按下面的步骤完成接入。</p><aside class="callout"><strong>第三方工具：确认 UA 被保留</strong><p>使用客户端或中间代理对接时，确认实际发出的请求带有 <code>User-Agent</code>。工具已正常发送自身 UA 时保留它；支持自定义 Headers 的工具可补充真实应用标识。不要假定 CCSwitch 本身的配置会替所有工具发出 UA，也不要用 UA 冒充其他工具。</p></aside><ol><li>打开 Cursor Settings，进入 Models。</li><li>启用 OpenAI Compatible 或自定义 OpenAI API Provider。</li><li>Base URL 填写 <code>https://api.psydo.top/v1</code>，再保存 API Key。</li><li>模型名以皮皮虾 AI 控制台的模型列表为准。</li></ol><div class="code-panel"><div class="code-panel-head"><span>Base URL</span><button class="copy-button" type="button" data-dialog-copy="https%3A%2F%2Fapi.psydo.top%2Fv1">复制</button></div><pre tabindex="0" aria-label="Base URL 代码示例"><code>https://api.psydo.top/v1</code></pre></div><p class="article-maintenance">内容维护：2026-09-22 · 客户端界面可能随版本变化</p></article>
+        <article id="article" tabindex="-1"><p class="eyebrow">工具接入</p><h1>Cursor</h1><p class="article-description">选择适合当前网络的端点，按下面的步骤完成接入。</p><aside class="callout"><strong>第三方工具：确认 UA 被保留</strong><p>使用客户端或中间代理对接时，确认实际发出的请求带有 <code>User-Agent</code>。工具已正常发送自身 UA 时保留它；支持自定义 Headers 的工具可补充真实应用标识。不要假定 CCSwitch 本身的配置会替所有工具发出 UA，也不要用 UA 冒充其他工具。</p></aside><ol><li>打开 Cursor Settings，进入 Models。</li><li>启用 OpenAI Compatible 或自定义 OpenAI API Provider。</li><li>Base URL 填写 <code>https://api.psydo.top/v1</code>，再保存 API Key。</li><li>模型名以皮皮虾 AI 控制台的模型列表为准。</li></ol><div class="code-panel"><div class="code-panel-head"><span>Base URL</span><button class="copy-button" type="button" data-dialog-copy="https%3A%2F%2Fapi.psydo.top%2Fv1">复制</button></div><pre tabindex="0" aria-label="Base URL 代码示例"><code>https://api.psydo.top/v1</code></pre></div><p class="article-maintenance">内容维护：2026-12-12 · 客户端界面可能随版本变化</p></article>
         <nav id="article-pagination" aria-label="上一篇和下一篇"><a href="../../guides/claude/"><small>← 上一篇</small><strong>Claude Code</strong></a><a href="../../guides/cherry/"><small>下一篇 →</small><strong>Cherry Studio</strong></a></nav>
         <footer class="article-footer">
           示例模型以当前 Key 的模型列表为准。<br>请勿在反馈中发送完整 API

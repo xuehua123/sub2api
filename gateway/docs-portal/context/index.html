@@ -12,7 +12,7 @@
     <meta property="og:title" content="上下文与自动压缩 · 皮皮虾 AI 文档">
     <meta property="og:description" content="先区分窗口超限、自动压缩失败和客户端显示值。">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="../styles.css?v=20260922-8">
+    <link rel="stylesheet" href="../styles.css?v=20261212-1">
     <script>// Run before the stylesheet paints. Only a public appearance preference is read.
 (() => {
   document.documentElement.dataset.enhanced = "true";
@@ -27,13 +27,13 @@
       : "light";
 })();
 </script>
-    <script src="../routes.js?v=20260922-8" defer=""></script>
-    <script src="../app.js?v=20260922-8" defer=""></script>
-    <script src="../guides.js?v=20260922-8" defer=""></script>
-    <script src="../legacy-content.js?v=20260922-8" defer=""></script>
-    <script src="../articles.js?v=20260922-8" defer=""></script>
-    <script src="../troubleshooting.js?v=20260922-8" defer=""></script>
-    <script src="../docs-ui.js?v=20260922-8" defer=""></script>
+    <script src="../routes.js?v=20261212-1" defer=""></script>
+    <script src="../app.js?v=20261212-1" defer=""></script>
+    <script src="../guides.js?v=20261212-1" defer=""></script>
+    <script src="../legacy-content.js?v=20261212-1" defer=""></script>
+    <script src="../articles.js?v=20261212-1" defer=""></script>
+    <script src="../troubleshooting.js?v=20261212-1" defer=""></script>
+    <script src="../docs-ui.js?v=20261212-1" defer=""></script>
   <meta name="robots" content="index,follow"><meta property="og:url" content="https://doc.psydo.top/context/"><meta property="og:image" content="https://doc.psydo.top/assets/social-card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="皮皮虾 AI 开发文档：CCSwitch 接入、API 开发与排障"><meta name="twitter:title" content="上下文与自动压缩 · 皮皮虾 AI 文档"><meta name="twitter:description" content="先区分窗口超限、自动压缩失败和客户端显示值。"><meta name="twitter:image" content="https://doc.psydo.top/assets/social-card.png"><link rel="canonical" href="https://doc.psydo.top/context/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"上下文与自动压缩","description":"先区分窗口超限、自动压缩失败和客户端显示值。","inLanguage":"zh-CN","url":"https://doc.psydo.top/context/","publisher":{"@type":"Organization","name":"皮皮虾 AI"},"isPartOf":{"@type":"WebSite","name":"皮皮虾 AI 开发文档","url":"https://doc.psydo.top/"}}</script><style>html:not([data-enhanced]) #open-search,html:not([data-enhanced]) #share-article,html:not([data-enhanced]) .copy-button,html:not([data-enhanced]) .os-selector,html:not([data-enhanced]) #theme-toggle{display:none} @media(max-width:760px){html:not([data-enhanced]) .sidebar{display:block;position:static;width:auto;height:auto;max-height:none;box-shadow:none}html:not([data-enhanced]) .right-rail{order:0}}</style></head>
   <body>
     <a class="skip" href="#article">跳到正文</a>
@@ -62,7 +62,7 @@
         </div>
         <article id="article" tabindex="-1"><p class="eyebrow">排查与支持</p><h1>上下文与自动压缩</h1><p class="article-description">先区分窗口超限、自动压缩失败和客户端显示值。</p><h2 id="section-0">上下文超限</h2><p><code>context_length_exceeded</code> 或 <code>exceeds the model context limit</code> 表示本次输入超出服务允许的范围。模型、分组和上游渠道的限制可能不同；默认窗口与最大窗口也可能不同。</p><p>先缩小输入、减少过长的工具输出，或整理任务进度后新建会话。客户端手动填写更大的窗口不会扩展服务端能力。</p><h2 id="section-1">自动压缩失败</h2><p><code>remote compaction ... expected exactly one compaction output item, got 0</code> 表示客户端没有收到预期的压缩结果。仅凭这一条信息无法确定是上游返回、协议兼容还是会话状态问题。</p><ol><li>保留原会话和完整错误文本，避免连续重复点击继续。</li><li>把任务目标、已完成内容、关键文件和下一步整理到新会话，临时继续工作。</li><li>记录客户端版本、模型、分组、发生时间和请求 ID，提交给支持排查。</li></ol><h2 id="section-2">查询声明的窗口</h2><div class="code-panel"><div class="code-panel-head"><span>Shell · Codex 模型清单</span><button class="copy-button" type="button" data-dialog-copy="curl%20%22https%3A%2F%2Fapi.psydo.top%2Fbackend-api%2Fcodex%2Fmodels%22%20%5C%0A%20%20-H%20%22User-Agent%3A%20pipixia-client%2F1.0%22%20%5C%0A%20%20-H%20%22Authorization%3A%20Bearer%20%24PIPIXIA_API_KEY%22">复制</button></div><pre tabindex="0" aria-label="Shell · Codex 模型清单 代码示例"><code>curl "https://api.psydo.top/backend-api/codex/models" \
   -H "User-Agent: pipixia-client/1.0" \
-  -H "Authorization: Bearer $PIPIXIA_API_KEY"</code></pre></div><p>若返回相关字段，<code>context_window</code> 为默认窗口，<code>max_context_window</code> 为声明的最大窗口。字段可能缺失；声明值也不是经过长输入验证的保证。</p><h2 id="section-3">反馈时提供什么？</h2><p>发生时间及其时区、客户端及版本、使用的模型和分组、脱敏后的错误截图、请求 ID。不要提供真实密钥或完整私有对话。</p><aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/usage" href="https://api.psydo.top/usage" target="_blank" rel="noopener noreferrer">查找请求记录 ↗</a><a class="doc-secondary" data-console-path="/issues/new" href="https://api.psydo.top/issues/new" target="_blank" rel="noopener noreferrer">提交排查信息 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-09-22 · 客户端界面可能随版本变化</p></article>
+  -H "Authorization: Bearer $PIPIXIA_API_KEY"</code></pre></div><p>若返回相关字段，<code>context_window</code> 为默认窗口，<code>max_context_window</code> 为声明的最大窗口。字段可能缺失；声明值也不是经过长输入验证的保证。</p><h2 id="section-3">反馈时提供什么？</h2><p>发生时间及其时区、客户端及版本、使用的模型和分组、脱敏后的错误截图、请求 ID。不要提供真实密钥或完整私有对话。</p><aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/usage" href="https://api.psydo.top/usage" target="_blank" rel="noopener noreferrer">查找请求记录 ↗</a><a class="doc-secondary" data-console-path="/issues/new" href="https://api.psydo.top/issues/new" target="_blank" rel="noopener noreferrer">提交排查信息 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-12-12 · 客户端界面可能随版本变化</p></article>
         <nav id="article-pagination" aria-label="上一篇和下一篇"><a href="../codex-connection/"><small>← 上一篇</small><strong>Codex 连接 / Reconnecting</strong></a><a href="../connectivity-guide/"><small>下一篇 →</small><strong>连接与速度</strong></a></nav>
         <footer class="article-footer">
           示例模型以当前 Key 的模型列表为准。<br>请勿在反馈中发送完整 API

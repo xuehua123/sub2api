@@ -37,7 +37,7 @@
     "navTitle": "CCSwitch · 推荐",
     "group": "工具接入",
     "path": "guides/ccswitch/",
-    "description": "安装 CCSwitch → API 密钥页面一键导入 → 启用 → 完全退出并重开 → 验证。"
+    "description": "更新 CCSwitch → 编辑供应商并刷新获取最新模型（如 gpt-6.3-astra）→ 设置最新 Terra → 缺失时一键补齐 Codex 目录 → 完全退出并重开。"
   },
   {
     "id": "guide/codex",

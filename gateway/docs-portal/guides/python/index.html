@@ -12,7 +12,7 @@
     <meta property="og:title" content="Python SDK · 皮皮虾 AI 文档">
     <meta property="og:description" content="选择适合当前网络的端点，按下面的步骤完成接入。">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="../../styles.css?v=20260922-8">
+    <link rel="stylesheet" href="../../styles.css?v=20261212-1">
     <script>// Run before the stylesheet paints. Only a public appearance preference is read.
 (() => {
   document.documentElement.dataset.enhanced = "true";
@@ -27,13 +27,13 @@
       : "light";
 })();
 </script>
-    <script src="../../routes.js?v=20260922-8" defer=""></script>
-    <script src="../../app.js?v=20260922-8" defer=""></script>
-    <script src="../../guides.js?v=20260922-8" defer=""></script>
-    <script src="../../legacy-content.js?v=20260922-8" defer=""></script>
-    <script src="../../articles.js?v=20260922-8" defer=""></script>
-    <script src="../../troubleshooting.js?v=20260922-8" defer=""></script>
-    <script src="../../docs-ui.js?v=20260922-8" defer=""></script>
+    <script src="../../routes.js?v=20261212-1" defer=""></script>
+    <script src="../../app.js?v=20261212-1" defer=""></script>
+    <script src="../../guides.js?v=20261212-1" defer=""></script>
+    <script src="../../legacy-content.js?v=20261212-1" defer=""></script>
+    <script src="../../articles.js?v=20261212-1" defer=""></script>
+    <script src="../../troubleshooting.js?v=20261212-1" defer=""></script>
+    <script src="../../docs-ui.js?v=20261212-1" defer=""></script>
   <meta name="robots" content="index,follow"><meta property="og:url" content="https://doc.psydo.top/guides/python/"><meta property="og:image" content="https://doc.psydo.top/assets/social-card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="皮皮虾 AI 开发文档：CCSwitch 接入、API 开发与排障"><meta name="twitter:title" content="Python SDK · 皮皮虾 AI 文档"><meta name="twitter:description" content="选择适合当前网络的端点，按下面的步骤完成接入。"><meta name="twitter:image" content="https://doc.psydo.top/assets/social-card.png"><link rel="canonical" href="https://doc.psydo.top/guides/python/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Python SDK","description":"选择适合当前网络的端点，按下面的步骤完成接入。","inLanguage":"zh-CN","url":"https://doc.psydo.top/guides/python/","publisher":{"@type":"Organization","name":"皮皮虾 AI"},"isPartOf":{"@type":"WebSite","name":"皮皮虾 AI 开发文档","url":"https://doc.psydo.top/"}}</script><style>html:not([data-enhanced]) #open-search,html:not([data-enhanced]) #share-article,html:not([data-enhanced]) .copy-button,html:not([data-enhanced]) .os-selector,html:not([data-enhanced]) #theme-toggle{display:none} @media(max-width:760px){html:not([data-enhanced]) .sidebar{display:block;position:static;width:auto;height:auto;max-height:none;box-shadow:none}html:not([data-enhanced]) .right-rail{order:0}}</style></head>
   <body>
     <a class="skip" href="#article">跳到正文</a>
@@ -73,7 +73,7 @@ reply = client.chat.completions.create(
     model=os.environ["PIPIXIA_MODEL"],
     messages=[{"role": "user", "content": "你好"}],
 )
-print(reply.choices[0].message.content)</code></pre></div><h2 id="section-2">3. 验证</h2><p>运行脚本后应输出模型回复。若环境变量缺失，先设置再运行；若模型不支持 Chat Completions，请改用对应协议的示例。</p><aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/keys" href="https://api.psydo.top/keys" target="_blank" rel="noopener noreferrer">获取 Key 与配置 ↗</a><a class="doc-secondary" data-console-path="/usage" href="https://api.psydo.top/usage" target="_blank" rel="noopener noreferrer">核对本次调用 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-09-22 · 客户端界面可能随版本变化</p></article>
+print(reply.choices[0].message.content)</code></pre></div><h2 id="section-2">3. 验证</h2><p>运行脚本后应输出模型回复。若环境变量缺失，先设置再运行；若模型不支持 Chat Completions，请改用对应协议的示例。</p><aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/keys" href="https://api.psydo.top/keys" target="_blank" rel="noopener noreferrer">获取 Key 与配置 ↗</a><a class="doc-secondary" data-console-path="/usage" href="https://api.psydo.top/usage" target="_blank" rel="noopener noreferrer">核对本次调用 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-12-12 · 客户端界面可能随版本变化</p></article>
         <nav id="article-pagination" aria-label="上一篇和下一篇"><a href="../../sdk/"><small>← 上一篇</small><strong>SDK 与代码示例</strong></a><a href="../../guides/node/"><small>下一篇 →</small><strong>Node.js / TypeScript</strong></a></nav>
         <footer class="article-footer">
           示例模型以当前 Key 的模型列表为准。<br>请勿在反馈中发送完整 API

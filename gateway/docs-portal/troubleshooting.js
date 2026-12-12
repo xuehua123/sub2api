@@ -5,16 +5,31 @@ const restartNotice = () =>
     "必须完成：保存并启用 → 完全退出 → 重新打开",
     "在 CCSwitch 修改配置后，先保存手头任务，再<strong>完全退出 Codex、Claude Code 等目标工具</strong>。桌面端退出应用及托盘/菜单栏中的后台实例；CLI 结束正在运行的会话；VS Code 扩展需关闭承载它的 VS Code 后重新打开。只关对话、新建任务或只重启 CCSwitch，都不等于重启目标工具。",
   );
+const latestModelSyncPrompt = () => `我的 Codex 模型列表里没有 gpt-6.3-astra，请帮我检查并补齐（如果后续要补齐其他新模型，只需把这里的 gpt-6.3-astra 替换为目标模型名）。
+
+我使用 ${state.baseURL}/ 。请按以下要求执行：
+1. 先用本机现有密钥请求 ${state.baseURL}/v1/models（携带 User-Agent: pipixia-client/1.0），核对当前分组是否支持 gpt-6.3-astra；严禁在回复、日志、临时文件或命令输出中显示完整或部分密钥。
+2. 如果接口未返回 gpt-6.3-astra，直接停下并告知我当前分组未开放该模型，不要强行写入配置。
+3. 如果接口已支持、仅客户端模型目录缺失：
+   - 修改任何配置前先创建带时间戳的本地备份并告知备份路径；完整保留现有 API 配置、MCP、聊天记录和当前选中的模型。
+   - 优先使用官方模型目录或当前版本正式支持的自定义目录方式补齐；不要把 6.1 / 6.2 等旧模型改名冒充 6.3，也不要猜测模型上下文窗口或能力参数。
+4. 完成后验证新模型已出现在可选列表，并告诉我如何完全退出重开生效；若本次使用了固定目录快照或自定义目录覆盖，也请给出客户端后续更新原生支持后如何恢复官方自动目录的具体步骤。`;
+const latestModelAuditPrompt = () => `请在不显示或记录任何 API 密钥的前提下，帮我核对皮皮虾最新模型与本机 Codex 配置：
+1. 使用本机现有密钥请求 ${state.baseURL}/v1/models（携带 User-Agent: pipixia-client/1.0），按系列列出当前分组实际可用的最新模型（重点标出 6.x 与 5.6 以上系列）。
+2. 对照本机 Codex 当前配置（base_url、默认模型、子代理/自动审批模型与客户端模型目录），检查是否存在残留旧模型（如已下线的 gpt-5.5）、模型名拼写不一致，或“接口已支持但客户端列表缺失”的模型。
+3. 本次先只输出核对结果和建议修改项，不要改动任何文件；等我确认后再备份并执行。`;
 const originalCCSwitchBody = guides.ccswitch.body;
 guides.ccswitch.body = () =>
-  `<div class="recommended-banner"><span>推荐方式 · 从皮皮虾一键导入</span><strong>打开 API 密钥页面，点击「导入到 CCS」</strong><p>先安装 CCSwitch，再从目标 Key 的操作栏导入。无需优先手填整套供应商配置。</p><div class="doc-actions"><a class="doc-primary" data-console-path="/keys" href="${state.baseURL}/keys" target="_blank" rel="noopener noreferrer">打开 API 密钥页面 ↗</a><a class="doc-secondary" href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">下载 CCSwitch ↗</a></div></div>
-  <h2>1. 下载并安装 CCSwitch</h2><p>前往 <a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">CCSwitch 官方下载页面（GitHub Releases）</a>，选择适合 Windows、macOS 或 Linux 的安装包。安装后先打开一次，让系统注册 CCSwitch 链接的打开方式。</p>
-  <h2>2. 在 API 密钥页面一键导入</h2><p>打开<a data-console-path="/keys" href="${state.baseURL}/keys" target="_blank" rel="noopener noreferrer">皮皮虾 API 密钥页面 ↗</a>，找到准备使用的 Key；没有 Key 时先创建，确认分组、消费来源和模型权限。</p><p>在这行的<strong>操作栏点击「导入到 CCS」</strong>，不是旁边的「使用」按钮。浏览器询问是否打开 CCSwitch 时，允许打开本机应用。</p><figure class="guide-figure"><img src="./assets/ccswitch/import-entry.svg" width="1100" height="450" alt="API 密钥操作栏示意：目标 Key 右侧的导入到 CCS 按钮" loading="lazy"/><figcaption>图 1 · 根据当前项目操作栏绘制的位置示意，非生产账户截图。认准「导入到 CCS」。</figcaption></figure>
-  <p>导入会根据 Key 的平台配置选择目标工具：OpenAI 分组对应 Codex，Anthropic 类分组对应 Claude；部分平台会弹出工具选择。不要为了换工具随意更改原 Key 的分组。</p>${callout("没有弹出 CCSwitch？", "先确认已安装并启动过 CCSwitch，检查浏览器是否阻止打开外部应用。按钮可能受站点设置影响；找不到按钮时联系支持，或使用文末手动配置。导入链接包含 Key，不要复制给他人或发到工单。")}
-  <h2>3. 在 CCSwitch 确认并启用</h2><p>核对导入的供应商名称、地址和目标工具，确认导入后启用皮皮虾供应商。模型名称以<a data-console-path="/model-plaza" href="${state.baseURL}/model-plaza" target="_blank" rel="noopener noreferrer">模型广场 ↗</a>及当前 Key 的可用列表为准；导入默认模型不可用时先核对分组权限。</p><figure class="guide-figure"><img src="./assets/ccswitch/pipixia-provider.webp" width="1966" height="610" alt="皮皮虾 AI 在 CCSwitch Codex 页签中显示为使用中的真实截图" loading="lazy"/><figcaption>图 2 · 皮皮虾 AI 导入后的实际界面：选择 Codex 页签，确认皮皮虾 AI 显示「使用中」。余额为截图当时的数据，以您自己的账户为准。<a href="./assets/ccswitch/pipixia-provider-original.png" target="_blank" rel="noopener noreferrer">查看完整原图 ↗</a></figcaption></figure>
-  <h2>4. 完全退出目标工具，再重新打开</h2>${restartNotice()}
-  <h2>5. 发送简单任务，核对调用记录</h2><p>重新启动后发送一条简单请求，打开<a data-console-path="/usage" href="${state.baseURL}/usage" target="_blank" rel="noopener noreferrer">调用记录 ↗</a>，确认请求、模型和消费来源。仍然 Reconnecting 时按<a href="#codex-connection">连接问题指南</a>检查；有余额却不能使用时查看<a href="#billing">余额与套餐说明</a>。</p>${clientHeadersNotice()}
-  <h2>备用：手动配置与项目生图</h2><p>一键导入不可用，或需要额外配置时再参考下面内容。</p><details class="guide-details"><summary>展开手动配置截图与生图配置</summary><div>${originalCCSwitchBody()}</div></details>`;
+  `<div class="recommended-banner"><span>推荐路径 · 更新后编辑现有供应商并获取最新模型</span><strong>刷新模型列表 → 勾选最新 6.x / 5.6+ → Terra 用最新版 → 必要时补齐客户端目录</strong><p>教程使用自绘示意，不展示真实账户、Key、余额或本机路径。已有皮皮虾 AI 供应商直接编辑并刷新模型列表即可；新模型接口已开放但 Codex 下拉列表仍缺失时，可直接复制第 5 节的提示词让 Codex 检查补齐。</p><div class="doc-actions"><a class="doc-primary" data-console-path="/keys" href="${state.baseURL}/keys" target="_blank" rel="noopener noreferrer">打开 API 密钥页面 ↗</a><a class="doc-secondary" href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">下载最新 CCSwitch ↗</a></div></div>
+  <h2>1. 更新 CCSwitch</h2><p>前往 <a href="https://github.com/farion1231/cc-switch/releases" target="_blank" rel="noopener noreferrer">CCSwitch 官方 Releases 页面</a>，安装最新版本。更新后重新打开 CCSwitch；如果它仍显示旧界面，完全退出后再启动一次。</p>
+  <h2>2. 打开 Codex 供应商编辑页</h2><ol><li>在顶部切换到 <b>Codex</b>。</li><li>找到正在使用的皮皮虾 AI 供应商，点击卡片右侧的铅笔形<b>编辑</b>按钮。</li><li>确认 API 请求地址是 <code>${state.baseURL}/v1</code>，协议选择 <b>Responses</b>。不要把 API Key 写进教程、截图、工单或 Git。</li></ol>${callout("没有现成供应商？", `先在<a data-console-path="/keys" href="${state.baseURL}/keys" target="_blank" rel="noopener noreferrer">API 密钥页面 ↗</a>创建或选择对应编程分组的 Key，再使用「导入到 CCS」。导入链接包含 Key，只在本机浏览器和 CCSwitch 之间使用。`)}
+  <h2>3. 通过 CCSwitch 获取最新模型并清理旧模型</h2><p>每当皮皮虾上线新模型（例如 <code>gpt-6.3-astra</code>、<code>gpt-6.2-astra</code>、<code>gpt-6.2-sol</code>）时，都可以通过 CCSwitch 直接拉取当前 Key 的最新列表，无需重新导入或重配密钥：</p><ol><li>在供应商编辑页的“模型列表”区域点击<b>获取模型列表</b>，等待当前 Key 的最新模型刷新完成，不要继续沿用旧缓存。</li><li>勾选最新主力与 5.6 及以上模型；按当前现网常见分组可保留 <code>gpt-6.3-astra</code>、<code>gpt-6.2-astra</code>、<code>gpt-6.2-sol</code>、<code>gpt-6.1-sol</code>、<code>gpt-6.1-terra</code>、<code>gpt-6-astra</code>、<code>gpt-5.6-sol</code> 和 <code>gpt-5.6-terra</code>（实际可用范围以当前 Key 刷新结果为准）。</li><li>取消不需要的旧模型勾选，删除列表中残留的 <code>gpt-5.5</code>，点击“应用”或“保存模型列表”。</li><li>使用 Claude Code 的用户同理：在 CCSwitch 顶部切换到 <b>Claude</b>，编辑皮皮虾供应商后点击<b>获取模型列表</b>即可同步最新 Claude 模型。</li></ol><figure class="guide-figure"><img src="./assets/ccswitch/model-selection.svg" width="1100" height="620" alt="自绘示意：刷新模型列表后勾选最新 gpt-6.3-astra 等 6.x 与 5.6 以上模型并移除 gpt-5.5" loading="lazy"/><figcaption>图 1 · 自绘模型选择示意。实际可用模型以当前 Key 刷新后的列表为准。</figcaption></figure>
+  <h2>4. 设置默认模型、子代理和自动审批</h2><ol><li>默认模型可选择当前列表中的最新主力模型，例如 <code>gpt-6.3-astra</code>（也可按分组与习惯选 <code>gpt-6.2-astra</code>、<code>gpt-6.2-sol</code> 或 <code>gpt-5.6-sol</code>）。</li><li>“子代理模型”选择当前列表中的最新 Terra，当前应为 <code>gpt-6.1-terra</code>（后续若出现更新的 Terra 版本，优先改选最新版本）。</li><li>“自动审批模型”“自动审批使用模型”或同义字段也选择同一个最新 Terra（当前为 <code>gpt-6.1-terra</code>）。如果当前版本只有一个自动审批下拉框，就选同一个即可。</li><li>保存供应商并启用它。保存前检查这些字段没有回退到 <code>gpt-5.5</code>。</li></ol><figure class="guide-figure"><img src="./assets/ccswitch/terra-settings.svg" width="1100" height="560" alt="自绘示意：默认模型为 gpt-6.3-astra，子代理和自动审批模型为 gpt-6.1-terra" loading="lazy"/><figcaption>图 2 · 自绘设置示意。字段名称可能随 CCSwitch 版本变化，按含义选择最新主力模型与最新 Terra。</figcaption></figure>
+  <h2>5. 获取最新模型：Codex 列表仍缺少新模型时的补齐方案</h2><p>如果你已经在 CCSwitch 点击“获取模型列表”并保存启用，也重启了客户端，但 <b>Codex 客户端下拉菜单里还是看不到新模型（如 <code>gpt-6.3-astra</code>）</b>，常见原因有两个：① 服务端接口已支持，但当前 Codex 客户端内置模型目录尚未跟进；② 当前 Key 所在分组暂未开放该模型。</p><ol><li>先确认已按步骤 1–4 更新 CCSwitch、刷新并保存模型列表，同时尽量把 Codex 客户端更新到最新版本。</li><li>如果列表里仍然缺失目标模型，直接复制下方<b>第一段提示词</b>发给正在使用的 Codex，让它自动核对接口、备份本机配置并按官方或当前版本支持的方式安全补齐。</li><li>后续皮皮虾上线更新的模型时，只需把提示词里的 <code>gpt-6.3-astra</code> 换成新模型名即可；右侧切换 API 端点时，提示词里的地址会自动同步更新。</li></ol>${snippet("给 Codex 的最新模型检查与补齐提示词（直接复制发送）", latestModelSyncPrompt())}<p>如果你还不确定当前分组具体开放了哪些最新模型，或者想先做一次<b>只读自检（不改动任何文件）</b>排查本地配置是否残留旧模型，可以发送下面这段盘点提示词：</p>${snippet("给 Codex 的最新模型盘点与配置自检提示词（只读）", latestModelAuditPrompt())}${callout("客户端更新后记得恢复自动目录", "如果本次排查使用了固定模型目录快照或自定义目录覆盖，请保存 Codex 给出的恢复步骤。待新版 Codex 官方内置目录原生包含 <code>gpt-6.3-astra</code> 后，及时切回自动目录，避免错过后续新模型与参数更新。")}
+  <h2>6. config.toml 的推荐值</h2><p>如果你通过 CCSwitch 的 Config 视图或本地 <code>~/.codex/config.toml</code> 管理 Codex，可以把主模型和供应商配置整理成下面的结构。示例主模型为 <code>gpt-6.3-astra</code>，也可按刚刷新的当前 Key 列表替换为 <code>gpt-6.2-astra</code>、<code>gpt-6.2-sol</code> 或 <code>gpt-5.6-sol</code>。真实 Key 由本机认证流程提供，不要粘贴到文档或共享配置。</p>${snippet("config.toml", `model_provider = "custom"\nmodel = "gpt-6.3-astra"\nmodel_reasoning_effort = "high"\ndisable_response_storage = true\nservice_tier = "priority"\n\n[model_providers.custom]\nname = "皮皮虾 AI"\nbase_url = "${state.baseURL}"\nwire_api = "responses"\nrequires_openai_auth = true`)}<p>若 CCSwitch 会自动写入供应商段落，以 CCSwitch 的保存结果为准，不要同时手改多个入口。模型名必须来自刚刷新过的当前 Key 列表。</p>
+  <h2>7. 完全退出 Codex，再重新打开</h2>${restartNotice()}
+  <h2>8. 发送简单任务并核对记录</h2><p>重开后发送一条短请求，确认实际使用的是刚设置的最新模型。然后打开<a data-console-path="/usage" href="${state.baseURL}/usage" target="_blank" rel="noopener noreferrer">调用记录 ↗</a>，核对模型、请求状态和消费来源。仍然 Reconnecting 时按<a href="#codex-connection">连接问题指南</a>排查；有余额却不能使用时查看<a href="#billing">余额与套餐说明</a>。</p>${clientHeadersNotice()}
+  <h2>备用：手动配置与项目生图</h2><p>一键导入不可用，或需要额外配置时再展开下面内容。生图 Key 与编程 Key 分开保存。</p><details class="guide-details"><summary>展开手动配置与项目生图</summary><div>${originalCCSwitchBody()}</div></details>`;
 // Keep the generic manual paths available, but make the recommended path unambiguous.
 for (const id of ["codex", "claude"]) {
   const original = guides[id].body;
@@ -24,7 +39,7 @@ for (const id of ["codex", "claude"]) {
 for (const id of ["ccswitch", "codex", "claude"])
   articles["guide/" + id].body = guides[id].body;
 articles["guide/ccswitch"].description =
-  "安装 CCSwitch → API 密钥页面一键导入 → 启用 → 完全退出并重开 → 验证。";
+  "更新 CCSwitch → 编辑供应商并刷新获取最新模型（如 gpt-6.3-astra）→ 设置最新 Terra → 缺失时一键补齐 Codex 目录 → 完全退出并重开。";
 const toolsGroup = articleGroups.find((g) => g.title === "工具接入");
 toolsGroup.items = toolsGroup.items.filter(([id]) => id !== "guide/ccswitch");
 toolsGroup.items.splice(1, 0, ["guide/ccswitch", "CCSwitch · 推荐"]);
@@ -39,7 +54,7 @@ supportGroup.items.splice(supportGroup.items.length - 1, 0, [
 ]);
 const quickstartBody = articles.quickstart.body;
 articles.quickstart.body = () =>
-  `<div class="recommended-banner"><span>推荐路径 · CCSwitch</span><h2>先把工具接好，再开始工作。</h2><p>先在 <a data-console-path="/keys" href="${state.baseURL}/keys" target="_blank" rel="noopener noreferrer">API 密钥页面 ↗</a>点击「导入到 CCS」，在 CCSwitch 确认并启用，<strong>完全退出 Codex / Claude Code，再重新打开</strong>。</p><a class="doc-primary" href="#guide/ccswitch">开始 CCSwitch 图文配置 <span>→</span></a></div>${quickstartBody()}`;
+  `<div class="recommended-banner"><span>推荐路径 · CCSwitch</span><h2>先把工具接好，再获取最新模型。</h2><p>先更新 CCSwitch，编辑 Codex 中现有的皮皮虾 AI 供应商并点击「获取模型列表」，勾选最新 6.x（如 <code>gpt-6.3-astra</code>）与 5.6 以上模型、把子代理和自动审批设为最新 Terra；若客户端列表仍缺失新模型，可直接复制教程里的提示词让 Codex 安全补齐。保存启用后，<strong>完全退出 Codex / Claude Code，再重新打开</strong>。</p><a class="doc-primary" href="#guide/ccswitch">打开 CCSwitch 与最新模型教程 <span>→</span></a></div>${quickstartBody()}`;
 const supportTemplate = () => `【皮皮虾 AI 排查信息】
 发生时间（含时区）：
 工具及版本（Codex / Claude Code / 其他）：

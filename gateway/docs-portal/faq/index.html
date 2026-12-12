@@ -12,7 +12,7 @@
     <meta property="og:title" content="常见问题 · 皮皮虾 AI 文档">
     <meta property="og:description" content="关于端点、模型、分组和连接的常用解答。">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="../styles.css?v=20260922-8">
+    <link rel="stylesheet" href="../styles.css?v=20261212-1">
     <script>// Run before the stylesheet paints. Only a public appearance preference is read.
 (() => {
   document.documentElement.dataset.enhanced = "true";
@@ -27,13 +27,13 @@
       : "light";
 })();
 </script>
-    <script src="../routes.js?v=20260922-8" defer=""></script>
-    <script src="../app.js?v=20260922-8" defer=""></script>
-    <script src="../guides.js?v=20260922-8" defer=""></script>
-    <script src="../legacy-content.js?v=20260922-8" defer=""></script>
-    <script src="../articles.js?v=20260922-8" defer=""></script>
-    <script src="../troubleshooting.js?v=20260922-8" defer=""></script>
-    <script src="../docs-ui.js?v=20260922-8" defer=""></script>
+    <script src="../routes.js?v=20261212-1" defer=""></script>
+    <script src="../app.js?v=20261212-1" defer=""></script>
+    <script src="../guides.js?v=20261212-1" defer=""></script>
+    <script src="../legacy-content.js?v=20261212-1" defer=""></script>
+    <script src="../articles.js?v=20261212-1" defer=""></script>
+    <script src="../troubleshooting.js?v=20261212-1" defer=""></script>
+    <script src="../docs-ui.js?v=20261212-1" defer=""></script>
   <meta name="robots" content="index,follow"><meta property="og:url" content="https://doc.psydo.top/faq/"><meta property="og:image" content="https://doc.psydo.top/assets/social-card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="皮皮虾 AI 开发文档：CCSwitch 接入、API 开发与排障"><meta name="twitter:title" content="常见问题 · 皮皮虾 AI 文档"><meta name="twitter:description" content="关于端点、模型、分组和连接的常用解答。"><meta name="twitter:image" content="https://doc.psydo.top/assets/social-card.png"><link rel="canonical" href="https://doc.psydo.top/faq/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"常见问题","description":"关于端点、模型、分组和连接的常用解答。","inLanguage":"zh-CN","url":"https://doc.psydo.top/faq/","publisher":{"@type":"Organization","name":"皮皮虾 AI"},"isPartOf":{"@type":"WebSite","name":"皮皮虾 AI 开发文档","url":"https://doc.psydo.top/"}}</script><style>html:not([data-enhanced]) #open-search,html:not([data-enhanced]) #share-article,html:not([data-enhanced]) .copy-button,html:not([data-enhanced]) .os-selector,html:not([data-enhanced]) #theme-toggle{display:none} @media(max-width:760px){html:not([data-enhanced]) .sidebar{display:block;position:static;width:auto;height:auto;max-height:none;box-shadow:none}html:not([data-enhanced]) .right-rail{order:0}}</style></head>
   <body>
     <a class="skip" href="#article">跳到正文</a>
@@ -72,7 +72,7 @@
           <details><summary>遇到 502，为什么要同时看 API 端点和 Clash 线路？</summary><p>API 端点决定请求进入哪个公开入口，Clash 线路决定您的设备通过哪条代理路径访问入口。两者任意一层不稳定，都可能表现为 502。建议先固定端点切换 Clash 线路，再固定成功线路切换其他端点，每次只改变一个变量。</p></details>
           <details><summary>Clash 日志里没有看到请求，说明什么？</summary><p>通常说明当前客户端请求没有经过 Clash，可能使用了直连、应用自带代理或另一套网络代理。请检查客户端的代理设置，或在 Clash 中启用系统代理/TUN，并再次用同一个请求验证日志。</p></details>
         </div>
-      <aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/keys" href="https://api.psydo.top/keys" target="_blank" rel="noopener noreferrer">查看密钥配置 ↗</a><a class="doc-secondary" data-console-path="/subscriptions" href="https://api.psydo.top/subscriptions" target="_blank" rel="noopener noreferrer">查看我的套餐 ↗</a><a class="doc-secondary" data-console-path="/issues" href="https://api.psydo.top/issues" target="_blank" rel="noopener noreferrer">查找已有问题 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-09-22 · 客户端界面可能随版本变化</p></article>
+      <aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/keys" href="https://api.psydo.top/keys" target="_blank" rel="noopener noreferrer">查看密钥配置 ↗</a><a class="doc-secondary" data-console-path="/subscriptions" href="https://api.psydo.top/subscriptions" target="_blank" rel="noopener noreferrer">查看我的套餐 ↗</a><a class="doc-secondary" data-console-path="/issues" href="https://api.psydo.top/issues" target="_blank" rel="noopener noreferrer">查找已有问题 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-12-12 · 客户端界面可能随版本变化</p></article>
         <nav id="article-pagination" aria-label="上一篇和下一篇"><a href="../support-checklist/"><small>← 上一篇</small><strong>提交排查信息</strong></a><span></span></nav>
         <footer class="article-footer">
           示例模型以当前 Key 的模型列表为准。<br>请勿在反馈中发送完整 API

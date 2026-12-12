@@ -12,7 +12,7 @@
     <meta property="og:title" content="Claude Code · 皮皮虾 AI 文档">
     <meta property="og:description" content="选择适合当前网络的端点，按下面的步骤完成接入。">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="../../styles.css?v=20260922-8">
+    <link rel="stylesheet" href="../../styles.css?v=20261212-1">
     <script>// Run before the stylesheet paints. Only a public appearance preference is read.
 (() => {
   document.documentElement.dataset.enhanced = "true";
@@ -27,13 +27,13 @@
       : "light";
 })();
 </script>
-    <script src="../../routes.js?v=20260922-8" defer=""></script>
-    <script src="../../app.js?v=20260922-8" defer=""></script>
-    <script src="../../guides.js?v=20260922-8" defer=""></script>
-    <script src="../../legacy-content.js?v=20260922-8" defer=""></script>
-    <script src="../../articles.js?v=20260922-8" defer=""></script>
-    <script src="../../troubleshooting.js?v=20260922-8" defer=""></script>
-    <script src="../../docs-ui.js?v=20260922-8" defer=""></script>
+    <script src="../../routes.js?v=20261212-1" defer=""></script>
+    <script src="../../app.js?v=20261212-1" defer=""></script>
+    <script src="../../guides.js?v=20261212-1" defer=""></script>
+    <script src="../../legacy-content.js?v=20261212-1" defer=""></script>
+    <script src="../../articles.js?v=20261212-1" defer=""></script>
+    <script src="../../troubleshooting.js?v=20261212-1" defer=""></script>
+    <script src="../../docs-ui.js?v=20261212-1" defer=""></script>
   <meta name="robots" content="index,follow"><meta property="og:url" content="https://doc.psydo.top/guides/claude/"><meta property="og:image" content="https://doc.psydo.top/assets/social-card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="皮皮虾 AI 开发文档：CCSwitch 接入、API 开发与排障"><meta name="twitter:title" content="Claude Code · 皮皮虾 AI 文档"><meta name="twitter:description" content="选择适合当前网络的端点，按下面的步骤完成接入。"><meta name="twitter:image" content="https://doc.psydo.top/assets/social-card.png"><link rel="canonical" href="https://doc.psydo.top/guides/claude/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Claude Code","description":"选择适合当前网络的端点，按下面的步骤完成接入。","inLanguage":"zh-CN","url":"https://doc.psydo.top/guides/claude/","publisher":{"@type":"Organization","name":"皮皮虾 AI"},"isPartOf":{"@type":"WebSite","name":"皮皮虾 AI 开发文档","url":"https://doc.psydo.top/"}}</script><style>html:not([data-enhanced]) #open-search,html:not([data-enhanced]) #share-article,html:not([data-enhanced]) .copy-button,html:not([data-enhanced]) .os-selector,html:not([data-enhanced]) #theme-toggle{display:none} @media(max-width:760px){html:not([data-enhanced]) .sidebar{display:block;position:static;width:auto;height:auto;max-height:none;box-shadow:none}html:not([data-enhanced]) .right-rail{order:0}}</style></head>
   <body>
     <a class="skip" href="#article">跳到正文</a>
@@ -62,7 +62,7 @@
         </div>
         <article id="article" tabindex="-1"><p class="eyebrow">工具接入</p><h1>Claude Code</h1><p class="article-description">选择适合当前网络的端点，按下面的步骤完成接入。</p><aside class="callout"><strong>优先推荐 CCSwitch 接入</strong><p>通过 <a href="../../guides/ccswitch/">CCSwitch 图文教程</a> 配置并启用供应商，完成后必须完全退出目标工具再重新打开。下面保留手动配置方式，供不使用 CCSwitch 的用户参考。</p></aside><aside class="callout"><strong>第三方工具：确认 UA 被保留</strong><p>使用客户端或中间代理对接时，确认实际发出的请求带有 <code>User-Agent</code>。工具已正常发送自身 UA 时保留它；支持自定义 Headers 的工具可补充真实应用标识。不要假定 CCSwitch 本身的配置会替所有工具发出 UA，也不要用 UA 冒充其他工具。</p></aside><p>先确认 Key 的分组支持需要的 Claude 模型，再选择您使用的终端。</p><h2 id="section-0">1. 设置连接</h2><div class="os-selector" role="group" aria-label="命令使用的系统"><button data-os="windows" aria-pressed="true">Windows · PowerShell</button><button data-os="unix" aria-pressed="false">macOS / Linux · Bash / Zsh</button></div><div class="code-panel"><div class="code-panel-head"><span>PowerShell</span><button class="copy-button" type="button" data-dialog-copy="%24env%3AANTHROPIC_BASE_URL%20%3D%20%22https%3A%2F%2Fapi.psydo.top%22%0A%24env%3AANTHROPIC_AUTH_TOKEN%20%3D%20%5BSystem.Net.NetworkCredential%5D%3A%3Anew(%22%22%2C%20(Read-Host%20%22API%20Key%22%20-AsSecureString)).Password%0Aclaude">复制</button></div><pre tabindex="0" aria-label="PowerShell 代码示例"><code>$env:ANTHROPIC_BASE_URL = "https://api.psydo.top"
 $env:ANTHROPIC_AUTH_TOKEN = [System.Net.NetworkCredential]::new("", (Read-Host "API Key" -AsSecureString)).Password
-claude</code></pre></div><aside class="callout"><strong>不要追加 /v1</strong><p>这里设置的是 ANTHROPIC_BASE_URL 根地址。执行命令时在本机输入令牌；不要把真实密钥贴到工单或提交到 Git。</p></aside><h2 id="section-1">2. 确认配置已生效</h2><p>完全关闭旧的终端会话，在已设置环境变量的终端启动 Claude Code。使用当前分组允许的模型，发送一条简单请求。</p><h2 id="section-2">3. 查看结果</h2><p>预期：收到回复，并在控制台看到相应调用记录。若没有记录，检查工具是否仍使用其他供应商配置；若返回错误，记录错误码并查阅<a href="../../errors/">排查指南</a>。</p><p class="article-maintenance">内容维护：2026-09-22 · 客户端界面可能随版本变化</p></article>
+claude</code></pre></div><aside class="callout"><strong>不要追加 /v1</strong><p>这里设置的是 ANTHROPIC_BASE_URL 根地址。执行命令时在本机输入令牌；不要把真实密钥贴到工单或提交到 Git。</p></aside><h2 id="section-1">2. 确认配置已生效</h2><p>完全关闭旧的终端会话，在已设置环境变量的终端启动 Claude Code。使用当前分组允许的模型，发送一条简单请求。</p><h2 id="section-2">3. 查看结果</h2><p>预期：收到回复，并在控制台看到相应调用记录。若没有记录，检查工具是否仍使用其他供应商配置；若返回错误，记录错误码并查阅<a href="../../errors/">排查指南</a>。</p><p class="article-maintenance">内容维护：2026-12-12 · 客户端界面可能随版本变化</p></article>
         <nav id="article-pagination" aria-label="上一篇和下一篇"><a href="../../guides/codex/"><small>← 上一篇</small><strong>Codex</strong></a><a href="../../guides/cursor/"><small>下一篇 →</small><strong>Cursor</strong></a></nav>
         <footer class="article-footer">
           示例模型以当前 Key 的模型列表为准。<br>请勿在反馈中发送完整 API

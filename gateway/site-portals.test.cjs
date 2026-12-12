@@ -439,11 +439,33 @@ test("review fixes keep article metadata and contextual console destinations acc
     assert.equal(app.document.activeElement.id, "menu-toggle");
     app.window.location.hash = "#guide/ccswitch";
     await settle();
-    const shot = app.document.querySelector(
-      'img[src$="pipixia-provider.webp"]',
+    const modelDiagram = app.document.querySelector(
+      'img[src$="model-selection.svg"]',
     );
-    assert.equal(shot.getAttribute("width"), "1966");
-    assert.equal(shot.getAttribute("height"), "610");
+    assert.equal(modelDiagram.getAttribute("width"), "1100");
+    assert.equal(modelDiagram.getAttribute("height"), "620");
+    const terraDiagram = app.document.querySelector(
+      'img[src$="terra-settings.svg"]',
+    );
+    assert.equal(terraDiagram.getAttribute("width"), "1100");
+    assert.equal(terraDiagram.getAttribute("height"), "560");
+    const ccBody = app.document.querySelector("#article").textContent;
+    for (const phrase of [
+      "获取最新模型",
+      "gpt-6.3-astra",
+      "恢复官方自动目录",
+      "不要把 6.1 / 6.2 等旧模型改名冒充 6.3",
+    ])
+      assert.ok(ccBody.includes(phrase), phrase);
+    const endpointSelect = app.document.querySelector("#endpoint");
+    endpointSelect.value = "https://cf.ppxcode.com";
+    endpointSelect.dispatchEvent(
+      new app.window.Event("change", { bubbles: true }),
+    );
+    const updatedCodes = [...app.document.querySelectorAll("pre")]
+      .map((p) => p.textContent)
+      .join("\n");
+    assert.ok(updatedCodes.includes("https://cf.ppxcode.com/v1/models"));
     assert.deepEqual(app.errors, []);
   } finally {
     app.dom.window.close();

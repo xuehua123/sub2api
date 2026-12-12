@@ -184,7 +184,7 @@
     if (article) {
       const note = document.createElement("p");
       note.className = "article-maintenance";
-      note.textContent = "内容维护：2026-09-22 · 客户端界面可能随版本变化";
+      note.textContent = "内容维护：2026-12-12 · 客户端界面可能随版本变化";
       $("article").append(note);
       document
         .querySelector('meta[property="og:url"]')

@@ -12,7 +12,7 @@
     <meta property="og:title" content="Codex 接入 · 皮皮虾 AI 文档">
     <meta property="og:description" content="选择适合当前网络的端点，按下面的步骤完成接入。">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="../../styles.css?v=20260922-8">
+    <link rel="stylesheet" href="../../styles.css?v=20261212-1">
     <script>// Run before the stylesheet paints. Only a public appearance preference is read.
 (() => {
   document.documentElement.dataset.enhanced = "true";
@@ -27,13 +27,13 @@
       : "light";
 })();
 </script>
-    <script src="../../routes.js?v=20260922-8" defer=""></script>
-    <script src="../../app.js?v=20260922-8" defer=""></script>
-    <script src="../../guides.js?v=20260922-8" defer=""></script>
-    <script src="../../legacy-content.js?v=20260922-8" defer=""></script>
-    <script src="../../articles.js?v=20260922-8" defer=""></script>
-    <script src="../../troubleshooting.js?v=20260922-8" defer=""></script>
-    <script src="../../docs-ui.js?v=20260922-8" defer=""></script>
+    <script src="../../routes.js?v=20261212-1" defer=""></script>
+    <script src="../../app.js?v=20261212-1" defer=""></script>
+    <script src="../../guides.js?v=20261212-1" defer=""></script>
+    <script src="../../legacy-content.js?v=20261212-1" defer=""></script>
+    <script src="../../articles.js?v=20261212-1" defer=""></script>
+    <script src="../../troubleshooting.js?v=20261212-1" defer=""></script>
+    <script src="../../docs-ui.js?v=20261212-1" defer=""></script>
   <meta name="robots" content="index,follow"><meta property="og:url" content="https://doc.psydo.top/guides/codex/"><meta property="og:image" content="https://doc.psydo.top/assets/social-card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="皮皮虾 AI 开发文档：CCSwitch 接入、API 开发与排障"><meta name="twitter:title" content="Codex 接入 · 皮皮虾 AI 文档"><meta name="twitter:description" content="选择适合当前网络的端点，按下面的步骤完成接入。"><meta name="twitter:image" content="https://doc.psydo.top/assets/social-card.png"><link rel="canonical" href="https://doc.psydo.top/guides/codex/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Codex 接入","description":"选择适合当前网络的端点，按下面的步骤完成接入。","inLanguage":"zh-CN","url":"https://doc.psydo.top/guides/codex/","publisher":{"@type":"Organization","name":"皮皮虾 AI"},"isPartOf":{"@type":"WebSite","name":"皮皮虾 AI 开发文档","url":"https://doc.psydo.top/"}}</script><style>html:not([data-enhanced]) #open-search,html:not([data-enhanced]) #share-article,html:not([data-enhanced]) .copy-button,html:not([data-enhanced]) .os-selector,html:not([data-enhanced]) #theme-toggle{display:none} @media(max-width:760px){html:not([data-enhanced]) .sidebar{display:block;position:static;width:auto;height:auto;max-height:none;box-shadow:none}html:not([data-enhanced]) .right-rail{order:0}}</style></head>
   <body>
     <a class="skip" href="#article">跳到正文</a>
@@ -62,7 +62,7 @@
         </div>
         <article id="article" tabindex="-1"><p class="eyebrow">工具接入</p><h1>Codex 接入</h1><p class="article-description">选择适合当前网络的端点，按下面的步骤完成接入。</p><aside class="callout"><strong>优先推荐 CCSwitch 接入</strong><p>通过 <a href="../../guides/ccswitch/">CCSwitch 图文教程</a> 配置并启用供应商，完成后必须完全退出目标工具再重新打开。下面保留手动配置方式，供不使用 CCSwitch 的用户参考。</p></aside><aside class="callout"><strong>第三方工具：确认 UA 被保留</strong><p>使用客户端或中间代理对接时，确认实际发出的请求带有 <code>User-Agent</code>。工具已正常发送自身 UA 时保留它；支持自定义 Headers 的工具可补充真实应用标识。不要假定 CCSwitch 本身的配置会替所有工具发出 UA，也不要用 UA 冒充其他工具。</p></aside><p>使用控制台为当前 Key 生成的配置接入，避免覆盖您已有的模型与项目设置。</p><h2 id="section-0">1. 创建可用的 Key</h2><p>进入<a data-console-path="/keys" href="https://api.psydo.top/keys" target="_blank" rel="noopener noreferrer">API 密钥</a>，选择支持目标模型的编程分组，并确认消费来源是余额还是某张套餐卡。</p><h2 id="section-1">2. 获取当前配置</h2><p>在这把 Key 的“使用”入口选择 Codex，按您的操作系统复制配置。模型名以该 Key 的可用列表为准，不要照搬其他账号的名称。</p><div class="code-panel"><div class="code-panel-head"><span>Base URL</span><button class="copy-button" type="button" data-dialog-copy="https%3A%2F%2Fapi.psydo.top%2Fv1">复制</button></div><pre tabindex="0" aria-label="Base URL 代码示例"><code>https://api.psydo.top/v1</code></pre></div><aside class="callout"><strong>已有配置？先保留副本</strong><p>合并控制台给出的供应商配置，不要直接覆盖整个配置文件。通过 CCSwitch 管理的用户请使用 <a href="../../guides/ccswitch/">CCSwitch 教程</a>，避免两个入口互相覆盖。</p></aside><h2 id="section-2">3. 验证模型权限</h2><div class="os-selector" role="group" aria-label="命令使用的系统"><button data-os="windows" aria-pressed="true">Windows · PowerShell</button><button data-os="unix" aria-pressed="false">macOS / Linux · Bash / Zsh</button></div><div class="code-panel"><div class="code-panel-head"><span>PowerShell</span><button class="copy-button" type="button" data-dialog-copy="%24env%3APIPIXIA_API_KEY%20%3D%20%5BSystem.Net.NetworkCredential%5D%3A%3Anew(%22%22%2C%20(Read-Host%20%22API%20Key%22%20-AsSecureString)).Password%0AInvoke-RestMethod%20-Uri%20%22https%3A%2F%2Fapi.psydo.top%2Fv1%2Fmodels%22%20%60%0A%20%20-Headers%20%40%7B%20Authorization%20%3D%20%22Bearer%20%24env%3APIPIXIA_API_KEY%22%3B%20%22User-Agent%22%20%3D%20%22pipixia-client%2F1.0%22%20%7D">复制</button></div><pre tabindex="0" aria-label="PowerShell 代码示例"><code>$env:PIPIXIA_API_KEY = [System.Net.NetworkCredential]::new("", (Read-Host "API Key" -AsSecureString)).Password
 Invoke-RestMethod -Uri "https://api.psydo.top/v1/models" `
-  -Headers @{ Authorization = "Bearer $env:PIPIXIA_API_KEY"; "User-Agent" = "pipixia-client/1.0" }</code></pre></div><p>预期：返回模型列表，包含您准备使用的模型。401 表示需要检查认证；模型不在列表中时先检查分组和权限。</p><h2 id="section-3">4. 启动并发送简单任务</h2><p>重新打开 Codex，选择刚配置的供应商和模型，发送一条简单请求；再到控制台调用记录确认模型和消费来源。</p><aside class="callout"><strong>长对话失败</strong><p>出现 context limit 或 remote compaction 错误时，查看<a href="../../context/">上下文与自动压缩排查</a>。仅修改客户端窗口数字不会增加上游能力。</p></aside><p class="article-maintenance">内容维护：2026-09-22 · 客户端界面可能随版本变化</p></article>
+  -Headers @{ Authorization = "Bearer $env:PIPIXIA_API_KEY"; "User-Agent" = "pipixia-client/1.0" }</code></pre></div><p>预期：返回模型列表，包含您准备使用的最新模型（如 <code>gpt-6.3-astra</code>）。401 表示需要检查认证；模型不在列表中时先检查分组和权限。若接口已返回该模型但 Codex 客户端下拉列表里没有显示，请前往 <a href="../../guides/ccswitch/">CCSwitch 教程</a> 查看「获取最新模型」模块并直接复制补齐提示词。</p><h2 id="section-3">4. 启动并发送简单任务</h2><p>重新打开 Codex，选择刚配置的供应商和模型，发送一条简单请求；再到控制台调用记录确认模型和消费来源。</p><aside class="callout"><strong>长对话失败</strong><p>出现 context limit 或 remote compaction 错误时，查看<a href="../../context/">上下文与自动压缩排查</a>。仅修改客户端窗口数字不会增加上游能力。</p></aside><p class="article-maintenance">内容维护：2026-12-12 · 客户端界面可能随版本变化</p></article>
         <nav id="article-pagination" aria-label="上一篇和下一篇"><a href="../../guides/ccswitch/"><small>← 上一篇</small><strong>CCSwitch · 推荐</strong></a><a href="../../guides/claude/"><small>下一篇 →</small><strong>Claude Code</strong></a></nav>
         <footer class="article-footer">
           示例模型以当前 Key 的模型列表为准。<br>请勿在反馈中发送完整 API

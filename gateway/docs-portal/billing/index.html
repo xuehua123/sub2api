@@ -12,7 +12,7 @@
     <meta property="og:title" content="余额、套餐与密钥 · 皮皮虾 AI 文档">
     <meta property="og:description" content="有额度只是第一步，Key 的消费来源和权限也需要对应。">
     <meta name="twitter:card" content="summary_large_image">
-    <link rel="stylesheet" href="../styles.css?v=20260922-8">
+    <link rel="stylesheet" href="../styles.css?v=20261212-1">
     <script>// Run before the stylesheet paints. Only a public appearance preference is read.
 (() => {
   document.documentElement.dataset.enhanced = "true";
@@ -27,13 +27,13 @@
       : "light";
 })();
 </script>
-    <script src="../routes.js?v=20260922-8" defer=""></script>
-    <script src="../app.js?v=20260922-8" defer=""></script>
-    <script src="../guides.js?v=20260922-8" defer=""></script>
-    <script src="../legacy-content.js?v=20260922-8" defer=""></script>
-    <script src="../articles.js?v=20260922-8" defer=""></script>
-    <script src="../troubleshooting.js?v=20260922-8" defer=""></script>
-    <script src="../docs-ui.js?v=20260922-8" defer=""></script>
+    <script src="../routes.js?v=20261212-1" defer=""></script>
+    <script src="../app.js?v=20261212-1" defer=""></script>
+    <script src="../guides.js?v=20261212-1" defer=""></script>
+    <script src="../legacy-content.js?v=20261212-1" defer=""></script>
+    <script src="../articles.js?v=20261212-1" defer=""></script>
+    <script src="../troubleshooting.js?v=20261212-1" defer=""></script>
+    <script src="../docs-ui.js?v=20261212-1" defer=""></script>
   <meta name="robots" content="index,follow"><meta property="og:url" content="https://doc.psydo.top/billing/"><meta property="og:image" content="https://doc.psydo.top/assets/social-card.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="皮皮虾 AI 开发文档：CCSwitch 接入、API 开发与排障"><meta name="twitter:title" content="余额、套餐与密钥 · 皮皮虾 AI 文档"><meta name="twitter:description" content="有额度只是第一步，Key 的消费来源和权限也需要对应。"><meta name="twitter:image" content="https://doc.psydo.top/assets/social-card.png"><link rel="canonical" href="https://doc.psydo.top/billing/"><script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"余额、套餐与密钥","description":"有额度只是第一步，Key 的消费来源和权限也需要对应。","inLanguage":"zh-CN","url":"https://doc.psydo.top/billing/","publisher":{"@type":"Organization","name":"皮皮虾 AI"},"isPartOf":{"@type":"WebSite","name":"皮皮虾 AI 开发文档","url":"https://doc.psydo.top/"}}</script><style>html:not([data-enhanced]) #open-search,html:not([data-enhanced]) #share-article,html:not([data-enhanced]) .copy-button,html:not([data-enhanced]) .os-selector,html:not([data-enhanced]) #theme-toggle{display:none} @media(max-width:760px){html:not([data-enhanced]) .sidebar{display:block;position:static;width:auto;height:auto;max-height:none;box-shadow:none}html:not([data-enhanced]) .right-rail{order:0}}</style></head>
   <body>
     <a class="skip" href="#article">跳到正文</a>
@@ -60,7 +60,7 @@
         <div class="article-toolbar">
           <span id="breadcrumb">开始使用 / 余额、套餐与密钥</span><button id="share-article" type="button">复制本页链接 ↗</button>
         </div>
-        <article id="article" tabindex="-1"><p class="eyebrow">开始使用</p><h1>余额、套餐与密钥</h1><p class="article-description">有额度只是第一步，Key 的消费来源和权限也需要对应。</p><h2 id="section-0">四个概念，一次分清</h2><div class="definition-list"><div><strong>账户余额</strong><p>账户持有的余额。使用余额的 Key 还需满足对应分组的余额访问规则。</p></div><div><strong>套餐 / 额度卡</strong><p>有独立的有效期、周期额度和分组覆盖范围。新增一张卡不代表原有 Key 自动改绑。</p></div><div><strong>API 分组</strong><p>决定这把 Key 可以访问的模型和计费规则。模型同名也不能推定所有渠道的上下文上限一致。</p></div><div><strong>Key 独立限额</strong><p>单把密钥的使用上限，与账户余额、套餐剩余额度分开。Key 已耗尽时，账户有钱也可能不能继续调用。</p></div></div><h2 id="section-1">有余额或套餐，为什么不能用？</h2><ol><li>确认 Key 未被停用、未过期，独立限额没有耗尽。</li><li>查看 Key 选择的是余额还是套餐；绑定的卡是否仍有效。</li><li>确认套餐覆盖 Key 的分组，该分组允许目标模型。</li><li>检查限流、并发及模型权限，保存请求 ID。</li></ol><h2 id="section-2">公司多人使用</h2><p>给不同成员或项目创建独立 Key，分别设置限额。改绑套餐之前先确认覆盖范围；现有 Key 不应因为新增套餐就被批量切换。</p><aside class="callout"><strong>转余额后如何使用？</strong><p>转入余额不会自动改变已有 Key 的消费来源。需要用余额调用时，请在控制台选择支持余额的分组并配置对应 Key；原套餐 Key 继续按原绑定使用。</p></aside><h2 id="section-3">核对实际扣费</h2><p>发送一条简单请求后，在调用记录查看消费来源、实际费用和模型。不要把套餐计费额度直接当作支付金额。</p><aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/keys" href="https://api.psydo.top/keys" target="_blank" rel="noopener noreferrer">核对 Key 消费来源 ↗</a><a class="doc-secondary" data-console-path="/subscriptions" href="https://api.psydo.top/subscriptions" target="_blank" rel="noopener noreferrer">查看我的订阅 ↗</a><a class="doc-secondary" data-console-path="/usage" href="https://api.psydo.top/usage" target="_blank" rel="noopener noreferrer">查看实际扣费 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-09-22 · 客户端界面可能随版本变化</p></article>
+        <article id="article" tabindex="-1"><p class="eyebrow">开始使用</p><h1>余额、套餐与密钥</h1><p class="article-description">有额度只是第一步，Key 的消费来源和权限也需要对应。</p><h2 id="section-0">四个概念，一次分清</h2><div class="definition-list"><div><strong>账户余额</strong><p>账户持有的余额。使用余额的 Key 还需满足对应分组的余额访问规则。</p></div><div><strong>套餐 / 额度卡</strong><p>有独立的有效期、周期额度和分组覆盖范围。新增一张卡不代表原有 Key 自动改绑。</p></div><div><strong>API 分组</strong><p>决定这把 Key 可以访问的模型和计费规则。模型同名也不能推定所有渠道的上下文上限一致。</p></div><div><strong>Key 独立限额</strong><p>单把密钥的使用上限，与账户余额、套餐剩余额度分开。Key 已耗尽时，账户有钱也可能不能继续调用。</p></div></div><h2 id="section-1">有余额或套餐，为什么不能用？</h2><ol><li>确认 Key 未被停用、未过期，独立限额没有耗尽。</li><li>查看 Key 选择的是余额还是套餐；绑定的卡是否仍有效。</li><li>确认套餐覆盖 Key 的分组，该分组允许目标模型。</li><li>检查限流、并发及模型权限，保存请求 ID。</li></ol><h2 id="section-2">公司多人使用</h2><p>给不同成员或项目创建独立 Key，分别设置限额。改绑套餐之前先确认覆盖范围；现有 Key 不应因为新增套餐就被批量切换。</p><aside class="callout"><strong>转余额后如何使用？</strong><p>转入余额不会自动改变已有 Key 的消费来源。需要用余额调用时，请在控制台选择支持余额的分组并配置对应 Key；原套餐 Key 继续按原绑定使用。</p></aside><h2 id="section-3">核对实际扣费</h2><p>发送一条简单请求后，在调用记录查看消费来源、实际费用和模型。不要把套餐计费额度直接当作支付金额。</p><aside class="console-resources"><strong>继续在皮皮虾控制台操作</strong><p>以下入口在新标签页打开，当前教程会保留。</p><div class="doc-actions"><a class="doc-secondary" data-console-path="/keys" href="https://api.psydo.top/keys" target="_blank" rel="noopener noreferrer">核对 Key 消费来源 ↗</a><a class="doc-secondary" data-console-path="/subscriptions" href="https://api.psydo.top/subscriptions" target="_blank" rel="noopener noreferrer">查看我的订阅 ↗</a><a class="doc-secondary" data-console-path="/usage" href="https://api.psydo.top/usage" target="_blank" rel="noopener noreferrer">查看实际扣费 ↗</a></div></aside><p class="article-maintenance">内容维护：2026-12-12 · 客户端界面可能随版本变化</p></article>
         <nav id="article-pagination" aria-label="上一篇和下一篇"><a href="../endpoint-selector/"><small>← 上一篇</small><strong>选择 API 端点</strong></a><a href="../clients/"><small>下一篇 →</small><strong>选择你的工具</strong></a></nav>
         <footer class="article-footer">
           示例模型以当前 Key 的模型列表为准。<br>请勿在反馈中发送完整 API
