@@ -652,7 +652,7 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		if existing != nil {
 			existingExtra = existing.Extra
 		}
-		extra, err = mergeCRSOpenAILongContextBillingExtra(PlatformOpenAI, AccountTypeOAuth, existingExtra, extra)
+		extra, err = mergeCRSOpenAIExtra(AccountTypeOAuth, existingExtra, extra)
 		if err != nil {
 			item.Action = "failed"
 			item.Error = err.Error()
@@ -803,7 +803,8 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 		if existing != nil {
 			existingExtra = existing.Extra
 		}
-		extra, err = mergeCRSOpenAILongContextBillingExtra(PlatformOpenAI, AccountTypeAPIKey, existingExtra, extra)
+		_, explicitTier := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+		extra, err = mergeCRSOpenAIExtra(AccountTypeAPIKey, existingExtra, extra)
 		if err != nil {
 			item.Action = "failed"
 			item.Error = err.Error()
@@ -815,6 +816,10 @@ func (s *CRSSyncService) SyncFromCRS(ctx context.Context, input SyncFromCRSInput
 			credentials = mergeMap(existing.Credentials, credentials)
 		}
 		stripRetiredCRSAccountState(credentials, extra)
+		baseURL, _ := credentials["base_url"].(string)
+		if !isCustomOpenAITierEndpoint(baseURL) || (!explicitTier && existing != nil && existing.GetCredential("base_url") != baseURL) {
+			delete(extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		}
 		reconcileCRSOllamaCloudUsageExtra(existing, PlatformOpenAI, AccountTypeAPIKey, credentials, extra)
 		if existing == nil {
 			if !shouldCreateAccount(src.ID, selectedSet) {
@@ -1197,34 +1202,132 @@ func reconcileCRSOllamaCloudUsageExtra(
 // inherited from an existing account when the target platform or type is no longer
 // OpenAI OAuth. If the incoming payload itself explicitly contains the invalid key,
 // ValidateCodexFingerprintModeExtraForAccount will properly reject it at persistence.
+func hasExplicitOpenAIAutoResetConfigKey(extra map[string]any) bool {
+	if len(extra) == 0 {
+		return false
+	}
+	for _, key := range []string{
+		OpenAIAutoResetCreditEnabledExtraKey,
+		OpenAIAutoResetCredit5hDisabledExtraKey,
+		OpenAIAutoResetCredit7dDisabledExtraKey,
+		OpenAIAutoResetCredit5hThresholdExtraKey,
+		OpenAIAutoResetCredit7dThresholdExtraKey,
+	} {
+		if _, ok := extra[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func sanitizeSyncedAccountExtraForTargetType(platform, accountType string, existingExtra, incomingExtra map[string]any) map[string]any {
-	merged := mergeMap(existingExtra, incomingExtra)
+	cleanIncoming := make(map[string]any, len(incomingExtra))
+	for k, v := range incomingExtra {
+		if k == OpenAIAutoResetCreditStateExtraKey {
+			continue
+		}
+		cleanIncoming[k] = v
+	}
+	merged := mergeMap(existingExtra, cleanIncoming)
 	if platform != PlatformOpenAI || accountType != AccountTypeOAuth {
-		if _, explicitlyProvided := incomingExtra[codexFingerprintModeExtraKey]; !explicitlyProvided {
+		if _, explicitlyProvided := cleanIncoming[codexFingerprintModeExtraKey]; !explicitlyProvided {
 			delete(merged, codexFingerprintModeExtraKey)
+		}
+		if !hasExplicitOpenAIAutoResetConfigKey(cleanIncoming) {
+			stripOpenAIAutoResetCreditManagedExtra(merged, true)
+		} else {
+			delete(merged, OpenAIAutoResetCreditStateExtraKey)
+		}
+	}
+	if platform != PlatformOpenAI || accountType != AccountTypeAPIKey {
+		if _, explicitlyProvided := cleanIncoming[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; !explicitlyProvided {
+			delete(merged, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
 		}
 	}
 	return merged
 }
 
-func mergeCRSOpenAILongContextBillingExtra(platform, accountType string, existing, updates map[string]any) (map[string]any, error) {
-	merged := sanitizeSyncedAccountExtraForTargetType(platform, accountType, existing, updates)
-	return normalizeOpenAILongContextBillingExtra(platform, merged)
+func mergeCRSOpenAIExtra(accountType string, existing, updates map[string]any) (map[string]any, error) {
+	merged := sanitizeSyncedAccountExtraForTargetType(PlatformOpenAI, accountType, existing, updates)
+	merged, err := normalizeOpenAILongContextBillingExtra(PlatformOpenAI, merged)
+	if err != nil {
+		return nil, err
+	}
+	merged, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(PlatformOpenAI, accountType, merged)
+	if err != nil {
+		return nil, err
+	}
+	var preservedState any
+	var hasPreservedState bool
+	if accountType == AccountTypeOAuth && existing != nil {
+		preservedState, hasPreservedState = existing[OpenAIAutoResetCreditStateExtraKey]
+	}
+	merged, err = normalizeOpenAIAutoResetCreditExtra(PlatformOpenAI, accountType, false, merged)
+	if err != nil {
+		return nil, err
+	}
+	if hasPreservedState && preservedState != nil {
+		if merged == nil {
+			merged = make(map[string]any)
+		}
+		merged[OpenAIAutoResetCreditStateExtraKey] = preservedState
+	}
+	return merged, nil
 }
 
 // createSyncedAccount and updateSyncedAccount are the single persistence
 // boundary for CRS imports. CRS extra is remote input, so it must satisfy the
 // same platform/type contract as an administrative API before it can reach the
 // database compatibility trigger.
+func (s *CRSSyncService) prepareSyncedAccountForPersistence(account *Account) error {
+	if account == nil {
+		return nil
+	}
+	if account.Credentials != nil {
+		if err := NormalizeHeaderOverrideCredentials(account.Credentials); err != nil {
+			return err
+		}
+		if err := ValidateHeaderOverrideVariableUsage(account.Type, account.Credentials); err != nil {
+			return err
+		}
+		if err := NormalizeProtocolRulesCredentials(account.Credentials); err != nil {
+			return err
+		}
+		account.Credentials = SanitizeStoredCredentials(account.Platform, account.Credentials)
+	}
+	if account.Extra != nil {
+		var preservedState any
+		var hasPreservedState bool
+		if isOpenAIAutoResetCreditAccount(account) {
+			preservedState, hasPreservedState = account.Extra[OpenAIAutoResetCreditStateExtraKey]
+		}
+		normalizedExtra, err := normalizeOpenAIAutoResetCreditExtra(account.Platform, account.Type, account.IsShadow(), account.Extra)
+		if err != nil {
+			return err
+		}
+		if hasPreservedState && preservedState != nil {
+			if normalizedExtra == nil {
+				normalizedExtra = make(map[string]any)
+			}
+			normalizedExtra[OpenAIAutoResetCreditStateExtraKey] = preservedState
+		}
+		account.Extra = normalizedExtra
+	}
+	return ValidateCodexFingerprintModeExtraForAccount(account.Platform, account.Type, account.Extra)
+}
+
 func (s *CRSSyncService) createSyncedAccount(ctx context.Context, account *Account) error {
-	if err := ValidateCodexFingerprintModeExtraForAccount(account.Platform, account.Type, account.Extra); err != nil {
+	if account != nil && account.Extra != nil {
+		delete(account.Extra, OpenAIAutoResetCreditStateExtraKey)
+	}
+	if err := s.prepareSyncedAccountForPersistence(account); err != nil {
 		return err
 	}
 	return s.accountRepo.Create(ctx, account)
 }
 
 func (s *CRSSyncService) updateSyncedAccount(ctx context.Context, account *Account) error {
-	if err := ValidateCodexFingerprintModeExtraForAccount(account.Platform, account.Type, account.Extra); err != nil {
+	if err := s.prepareSyncedAccountForPersistence(account); err != nil {
 		return err
 	}
 	return s.accountRepo.Update(ctx, account)

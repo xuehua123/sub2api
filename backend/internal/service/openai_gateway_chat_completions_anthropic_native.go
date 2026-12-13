@@ -70,6 +70,24 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}
+	if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, body); policyErr != nil {
+		if IsReasoningEffortPolicyDenied(policyErr) {
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+			writeChatCompletionsError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+		}
+		return nil, policyErr
+	} else if changed {
+		effort := strings.TrimSpace(gjson.GetBytes(cappedBody, "reasoning_effort").String())
+		if effort == "" {
+			effort = strings.TrimSpace(gjson.GetBytes(cappedBody, "reasoning.effort").String())
+		}
+		if effort != "" {
+			if responsesReq.Reasoning == nil {
+				responsesReq.Reasoning = &apicompat.ResponsesReasoning{}
+			}
+			responsesReq.Reasoning.Effort = effort
+		}
+	}
 	responsesReq.Model = upstreamModel
 	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(responsesReq)
 	if err != nil {

@@ -350,6 +350,10 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err != nil {
 		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
 	}
+	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra)
+	if err != nil {
+		return nil, fmt.Errorf("normalize duplicate account extra: %w", err)
+	}
 	if err := NormalizeHeaderOverrideCredentials(input.Credentials); err != nil {
 		return nil, err
 	}
@@ -359,6 +363,7 @@ func (s *adminServiceImpl) DuplicateAccount(ctx context.Context, id int64, actor
 	if err := NormalizeProtocolRulesCredentials(input.Credentials); err != nil {
 		return nil, err
 	}
+	input.Credentials = SanitizeStoredCredentials(input.Platform, input.Credentials)
 	duplicate, err := buildAccountForCreate(input, accountExtra)
 	if err != nil {
 		return nil, err
@@ -493,6 +498,68 @@ func normalizeOpenAILongContextBillingUpdateExtra(account *Account, input *Updat
 	return normalized, nil
 }
 
+// ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra validates the OpenAI
+// API-key default service_tier downgrade override flag when present.
+func ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform string, extra map[string]any) error {
+	if platform != PlatformOpenAI {
+		return nil
+	}
+	raw, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	if !exists {
+		return nil
+	}
+	if _, ok := raw.(bool); !ok {
+		return infraerrors.BadRequest(
+			"OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_INVALID",
+			"openai_ignore_default_service_tier_downgrade must be a boolean",
+		)
+	}
+	return nil
+}
+
+// ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra validates both
+// the boolean type and account-type eligibility for incremental Extra writes
+// (UpdateAccountExtra and OAuth re-auth).
+func ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(platform, accountType string, extra map[string]any) error {
+	if platform != PlatformOpenAI {
+		return nil
+	}
+	if _, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; !exists {
+		return nil
+	}
+	if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, extra); err != nil {
+		return err
+	}
+	if accountType != AccountTypeAPIKey {
+		return infraerrors.BadRequest(
+			"OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_ACCOUNT_INVALID",
+			"openai_ignore_default_service_tier_downgrade is only supported for OpenAI API-key accounts",
+		)
+	}
+	return nil
+}
+
+func normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, accountType string, extra map[string]any) (map[string]any, error) {
+	if platform != PlatformOpenAI || extra == nil {
+		return extra, nil
+	}
+	raw, exists := extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]
+	if !exists {
+		return extra, nil
+	}
+	if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeExtra(platform, extra); err != nil {
+		return nil, err
+	}
+	normalized := maps.Clone(extra)
+	enabled, _ := raw.(bool)
+	if accountType == AccountTypeAPIKey && enabled {
+		normalized[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] = true
+	} else {
+		delete(normalized, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+	}
+	return normalized, nil
+}
+
 // Grok media eligibility helpers live in account_grok_media_eligibility.go.
 
 func stripRetiredAccountProbeExtra(extra map[string]any) {
@@ -526,6 +593,11 @@ func buildAccountForCreate(input *CreateAccountInput, accountExtra map[string]an
 	}
 	stripRetiredAccountProbeExtra(accountExtra)
 	credentials := withoutRetiredUpstreamManagementCredentials(input.Credentials)
+	if input.Platform == PlatformOpenAI && input.Type == AccountTypeAPIKey && accountExtra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+		if err := validateOpenAITierEndpoint(credentials); err != nil {
+			return nil, err
+		}
+	}
 	// Ollama session state is system-managed. New accounts always start with automatic refresh disabled.
 	delete(accountExtra, OllamaCloudUsageSessionExtraKey)
 	delete(accountExtra, OllamaCloudUsageAutoRefreshExtraKey)
@@ -587,6 +659,10 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 		return nil, err
 	}
 	credentials := withoutRetiredUpstreamManagementCredentials(input.Credentials)
+	accountExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(input.Platform, input.Type, accountExtra)
+	if err != nil {
+		return nil, err
+	}
 	accountExtra, err = normalizeGrokMediaEligibilityExtra(input.Platform, accountExtra)
 	if err != nil {
 		return nil, err
@@ -626,14 +702,14 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := NormalizeHeaderOverrideCredentials(credentials); err != nil {
 		return nil, err
 	}
-	if err := ValidateHeaderOverrideVariableUsage(input.Type, input.Credentials); err != nil {
+	if err := ValidateHeaderOverrideVariableUsage(input.Type, credentials); err != nil {
 		return nil, err
 	}
-	if err := NormalizeProtocolRulesCredentials(input.Credentials); err != nil {
+	if err := NormalizeProtocolRulesCredentials(credentials); err != nil {
 		return nil, err
 	}
 	// Never persist ephemeral SSO/password secrets after OAuth conversion.
-	input.Credentials = SanitizeStoredCredentials(input.Platform, input.Credentials)
+	credentials = SanitizeStoredCredentials(input.Platform, credentials)
 
 	createInput := *input
 	createInput.Credentials = credentials
@@ -724,9 +800,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 		if err != nil {
 			return nil, err
 		}
-		effectiveType := account.Type
-		if input.Type != "" {
-			effectiveType = input.Type
+		normalizedExtra, err = normalizeOpenAIIgnoreDefaultServiceTierDowngradeExtra(account.Platform, effectiveType, normalizedExtra)
+		if err != nil {
+			return nil, err
 		}
 		normalizedExtra, err = normalizeOpenAIAutoResetCreditExtra(account.Platform, effectiveType, account.IsShadow(), normalizedExtra)
 		if err != nil {
@@ -747,6 +823,7 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err := ValidateCodexFingerprintModeExtraForAccount(account.Platform, effectiveType, effectiveExtra); err != nil {
 		return nil, err
 	}
+	previousTierEndpoint := account.GetCredential("base_url")
 	previousOllamaUsageIdentity := ollamaCloudUsageIdentity(account)
 	previousOpenCodeUsageIdentity := openCodeGoUsageIdentity(account)
 	// 安全/身份不变量(影子账号):通用更新路径被 edit/re-auth/refresh/batch 共用,
@@ -887,6 +964,19 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			delete(account.Extra, OllamaCloudUsageSnapshotExtraKey)
 		}
 	}
+	if account.Extra != nil && !isOpenAIAutoResetCreditAccount(account) {
+		stripOpenAIAutoResetCreditManagedExtra(account.Extra, true)
+	}
+	if account.Platform == PlatformOpenAI && account.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+		if account.Type != AccountTypeAPIKey || (input.Extra == nil && previousTierEndpoint != account.GetCredential("base_url")) {
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		} else if err := validateOpenAITierEndpoint(account.Credentials); err != nil {
+			if input.Extra != nil {
+				return nil, err
+			}
+			delete(account.Extra, OpenAIIgnoreDefaultServiceTierDowngradeExtraKey)
+		}
+	}
 	// 只在指针非 nil 时更新 Concurrency（支持设置为 0）
 	if account.Extra != nil && (!IsOpenCodeGoUsageAccount(account) || !reflect.DeepEqual(previousOpenCodeUsageIdentity, openCodeGoUsageIdentity(account))) {
 		delete(account.Extra, OpenCodeGoUsageAutoRefreshExtraKey)
@@ -997,24 +1087,52 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	delete(updates, OllamaCloudUsageSnapshotExtraKey)
 	delete(updates, OpenCodeGoUsageAutoRefreshExtraKey)
 	delete(updates, OpenCodeGoUsageSnapshotExtraKey)
-	_, hasLongContextBillingUpdate := updates[openAILongContextBillingEnabledKey]
-	_, hasCodexFingerprintModeUpdate := updates[codexFingerprintModeExtraKey]
-	if hasLongContextBillingUpdate || hasCodexFingerprintModeUpdate {
+	var loadedAccount *Account
+	loadAccount := func() (*Account, error) {
+		if loadedAccount != nil {
+			return loadedAccount, nil
+		}
 		account, err := s.accountRepo.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		loadedAccount = account
+		return loadedAccount, nil
+	}
+	if _, exists := updates[openAILongContextBillingEnabledKey]; exists {
+		account, err := loadAccount()
 		if err != nil {
 			return err
 		}
-		if hasLongContextBillingUpdate {
-			if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
-				return err
-			}
+		if err := ValidateOpenAILongContextBillingExtra(account.Platform, updates); err != nil {
+			return err
+		}
+	}
+	if _, exists := updates[codexFingerprintModeExtraKey]; exists {
+		account, err := loadAccount()
+		if err != nil {
+			return err
 		}
 		if err := ValidateCodexFingerprintModeExtraForAccount(account.Platform, account.Type, updates); err != nil {
 			return err
 		}
 	}
+	if _, exists := updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey]; exists {
+		account, err := loadAccount()
+		if err != nil {
+			return err
+		}
+		if err := ValidateOpenAIIgnoreDefaultServiceTierDowngradeAccountExtra(account.Platform, account.Type, updates); err != nil {
+			return err
+		}
+		if account.IsOpenAIApiKey() && updates[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey] == true {
+			if err := validateOpenAITierEndpoint(account.Credentials); err != nil {
+				return err
+			}
+		}
+	}
 	if _, exists := updates[OllamaCloudAllowedModelsExtraKey]; exists {
-		account, err := s.accountRepo.GetByID(ctx, id)
+		account, err := loadAccount()
 		if err != nil {
 			return err
 		}

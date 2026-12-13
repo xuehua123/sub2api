@@ -1605,7 +1605,9 @@ func (s *PricingService) buildModelLookupCandidates(modelLower string) []string 
 	// one later. Antigravity's Gemini thinking tiers share the base rate,
 	// so the normalized base remains the fallback after the exact aliases.
 	candidates := rawCandidates
-	if isAntigravityThinkingTierAlias(lastSegment(modelLower)) {
+	last := lastSegment(modelLower)
+	gpt63Base := openai.GPT63ModelID(last)
+	if isAntigravityThinkingTierAlias(last) || (gpt63Base != "" && last != gpt63Base) {
 		candidates = append(candidates, normalized)
 	} else {
 		// Prefer canonical model names for all other aliases (including models/xxx).
@@ -1650,6 +1652,9 @@ func normalizeModelNameForPricing(model string) string {
 
 	model = strings.TrimLeft(model, "/")
 	if canonical := canonicalizeOpenAIModelAliasSpelling(model); canonical != "" {
+		if base := openai.GPT63ModelID(canonical); base != "" {
+			return base
+		}
 		if canonical == "gpt-6" {
 			return "gpt-6-astra"
 		}
@@ -1913,6 +1918,12 @@ func (s *PricingService) matchOpenAIModel(model string) *LiteLLMModelPricing {
 			return pricing
 		}
 		return openAIGPT61TerraFallbackPricing
+	}
+	if base := openai.GPT63ModelID(model); base != "" {
+		if pricing, ok := s.pricingData[base]; ok {
+			return pricing
+		}
+		return openAIGPT62AstraFallbackPricing // Same published token rates ($8/$40 per 1M).
 	}
 	if base := openai.GPT62ModelID(model); base != "" {
 		if pricing, ok := s.pricingData[base]; ok {

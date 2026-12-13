@@ -142,8 +142,8 @@ func TestLockAndMergeAccountProbeExtraKeepsLatestGrokManagedKeys(t *testing.T) {
 					"enabled", "rate_sync_enabled", "snapshot",
 					"ollama_session", "ollama_auto", "ollama_snapshot",
 					"opencode_group_unchanged", "opencode_auto", "opencode_snapshot",
-					"grok_observed_models", "upstream_model_metadata",
-				}).AddRow(false, false, true, nil, nil, nil, nil, nil, nil, false, nil, nil, tt.databaseModels, tt.databaseMetadata))
+					"grok_observed_models", "upstream_model_metadata", "codex_auto_reset_credit_state",
+				}).AddRow(false, false, true, nil, nil, nil, nil, nil, nil, false, nil, nil, tt.databaseModels, tt.databaseMetadata, nil))
 
 			account := &service.Account{
 				ID:          41,
@@ -164,6 +164,94 @@ func TestLockAndMergeAccountProbeExtraKeepsLatestGrokManagedKeys(t *testing.T) {
 				require.NotContains(t, got, service.UpstreamModelMetadataExtraKey)
 			} else {
 				require.Equal(t, tt.wantMetadata, got[service.UpstreamModelMetadataExtraKey])
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestLockAndMergeAccountManagedExtraPreservesOpenAIAutoResetCreditState(t *testing.T) {
+	parentID := int64(99)
+	dbStateJSON := `{"status":"resetting","attempt_cycle_hash":"cycle-1","attempt_credit_hash":"credit-1"}`
+	tests := []struct {
+		name      string
+		account   *service.Account
+		wantState map[string]any
+	}{
+		{
+			name: "openai oauth parent restores database auto-reset state over forged input",
+			account: &service.Account{
+				ID:          42,
+				Platform:    service.PlatformOpenAI,
+				Type:        service.AccountTypeOAuth,
+				Credentials: map[string]any{"access_token": "tok"},
+				Extra: map[string]any{
+					"note": "from-form",
+					service.OpenAIAutoResetCreditStateExtraKey: map[string]any{"status": "forged"},
+				},
+			},
+			wantState: map[string]any{
+				"status":              "resetting",
+				"attempt_cycle_hash":  "cycle-1",
+				"attempt_credit_hash": "credit-1",
+			},
+		},
+		{
+			name: "openai apikey clears auto-reset state",
+			account: &service.Account{
+				ID:          42,
+				Platform:    service.PlatformOpenAI,
+				Type:        service.AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "sk-test"},
+				Extra: map[string]any{
+					"note": "from-form",
+					service.OpenAIAutoResetCreditStateExtraKey: map[string]any{"status": "forged"},
+				},
+			},
+		},
+		{
+			name: "openai oauth shadow clears auto-reset state",
+			account: &service.Account{
+				ID:              42,
+				Platform:        service.PlatformOpenAI,
+				Type:            service.AccountTypeOAuth,
+				ParentAccountID: &parentID,
+				Credentials:     map[string]any{"access_token": "tok"},
+				Extra: map[string]any{
+					"note": "from-form",
+					service.OpenAIAutoResetCreditStateExtraKey: map[string]any{"status": "forged"},
+				},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+
+			credentials, err := json.Marshal(normalizeJSONMap(tt.account.Credentials))
+			require.NoError(t, err)
+			mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+				WithArgs(tt.account.ID, tt.account.Platform, tt.account.Type, string(credentials), nil).
+				WillReturnRows(sqlmock.NewRows([]string{
+					"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged",
+					"enabled", "rate_sync_enabled", "snapshot",
+					"ollama_session", "ollama_auto", "ollama_snapshot",
+					"opencode_group_unchanged", "opencode_auto", "opencode_snapshot",
+					"grok_observed_models", "upstream_model_metadata", "codex_auto_reset_credit_state",
+				}).AddRow(false, false, true, nil, nil, nil, nil, nil, nil, false, nil, nil, nil, nil, dbStateJSON))
+
+			got, err := lockAndMergeAccountManagedExtra(context.Background(), client, tt.account)
+			require.NoError(t, err)
+			require.Equal(t, "from-form", got["note"])
+			if tt.wantState == nil {
+				require.NotContains(t, got, service.OpenAIAutoResetCreditStateExtraKey)
+			} else {
+				require.Equal(t, tt.wantState, got[service.OpenAIAutoResetCreditStateExtraKey])
 			}
 			require.NoError(t, mock.ExpectationsWereMet())
 		})

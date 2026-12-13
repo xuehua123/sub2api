@@ -37,6 +37,9 @@ func normalizeKnownOpenAICodexModel(model string) string {
 		}
 	}
 
+	if base := openai.GPT63ModelID(normalized); base != "" {
+		return base
+	}
 	if base := openai.GPT62ModelID(normalized); base != "" {
 		return base
 	}
@@ -127,11 +130,35 @@ func normalizeKnownOpenAIModelForMappingLookup(model string) string {
 	if mapped := getNormalizedCodexModel(key); mapped != "" {
 		return mapped
 	}
+	if strings.HasSuffix(key, "-openai-compact") {
+		if mapped := getNormalizedCodexModel(strings.TrimSuffix(key, "-openai-compact")); mapped != "" {
+			return mapped
+		}
+	}
+	if base := openai.GPT63ModelID(key); base != "" {
+		return base
+	}
+	if base := openai.GPT62ModelID(key); base != "" {
+		return base
+	}
+	if openai.IsGPT61TerraModelSpelling(key) {
+		return "gpt-6.1-terra"
+	}
+	if openai.IsGPT61SolModelSpelling(key) {
+		return "gpt-6.1-sol"
+	}
+	if openai.IsGPT6SolOrLunaModelSpelling(key) {
+		if strings.HasPrefix(key, "gpt-6-sol") {
+			return "gpt-6-sol"
+		}
+		return "gpt-6-luna"
+	}
+	lookupKey := strings.TrimSuffix(key, "-openai-compact")
 	for _, item := range codexVersionModelPrefixes {
-		if key == item.prefix {
+		if lookupKey == item.prefix {
 			return item.target
 		}
-		suffix, ok := strings.CutPrefix(key, item.prefix+"-")
+		suffix, ok := strings.CutPrefix(lookupKey, item.prefix+"-")
 		if ok && isKnownCodexModelSuffix(suffix) {
 			return item.target
 		}
@@ -211,5 +238,5 @@ func firstUsageBillingModel(candidates []string) string {
 }
 
 func isOpenAIGPT6Model(model string) bool {
-	return openai.GPT62ModelID(model) != "" || openai.IsGPT61TerraModelSpelling(model) || isOpenAIGPT6AstraModel(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model)
+	return openai.GPT63ModelID(model) != "" || openai.GPT62ModelID(model) != "" || openai.IsGPT61TerraModelSpelling(model) || isOpenAIGPT6AstraModel(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model)
 }

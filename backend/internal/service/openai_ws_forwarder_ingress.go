@@ -309,11 +309,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		} else {
 			normalized = next
 		}
-		filteredReasoningBody, filterReasoningErr := filterOpenAIResponsesNoneReasoningEffortForAccount(account, normalized)
-		if filterReasoningErr != nil {
-			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket reasoning payload", filterReasoningErr)
-		}
-		normalized = filteredReasoningBody
 		responsesLite := isOpenAIResponsesLiteWebSocketPayload(normalized)
 		if compatibilityBody, compatibilityChanged, compatibilityErr := normalizeOpenAIResponsesWebSocketCompatibilityBodyWithConfig(s.cfg, normalized, account, responsesLite); compatibilityErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", compatibilityErr)
@@ -480,6 +475,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			normalized = next
 		}
+		if next, policyErr := enforceOpenAIWSGPT63PersistentCeiling(normalized, upstreamModel, hooks); policyErr != nil {
+			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+		} else {
+			normalized = next
+		}
+		filteredReasoningBody, filterReasoningErr := filterOpenAIResponsesNoneReasoningEffortForAccount(account, normalized)
+		if filterReasoningErr != nil {
+			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket reasoning payload", filterReasoningErr)
+		}
+		normalized = filteredReasoningBody
 		SetOpsUpstreamModel(c, upstreamModel)
 		if isCodexCLI && codexImageGenerationExplicitToolPolicy == codexImageGenerationExplicitToolPolicyStrip {
 			if stripped, changed, stripErr := stripOpenAIImageGenerationToolsFromRawPayload(normalized); stripErr != nil {
@@ -843,6 +848,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				)
 				if setInputErr != nil {
 					return fmt.Errorf("set websocket http bridge replay input: %w", setInputErr)
+				}
+				replayModel := strings.TrimSpace(gjson.GetBytes(updatedPayload, "model").String())
+				if replayModel == "" {
+					replayModel = canonicalOpenAIAccountSchedulingModel(account, currentBridgePayload.originalModel)
+				}
+				if cappedPayload, policyErr := enforceOpenAIWSGPT63PersistentCeiling(updatedPayload, replayModel, hooks); policyErr != nil {
+					return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+				} else {
+					updatedPayload = cappedPayload
+				}
+				if filteredPayload, filterErr := filterOpenAIResponsesNoneReasoningEffortForAccount(account, updatedPayload); filterErr != nil {
+					return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket reasoning payload", filterErr)
+				} else {
+					updatedPayload = filteredPayload
 				}
 				bridgePayloadRaw = updatedPayload
 				bridgePayloadBytes = len(updatedPayload)

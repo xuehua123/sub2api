@@ -167,12 +167,24 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	switch s.resolveUpstreamProtocolFor(ctx, account, inbound, routingModel) {
 	case APIProtocolAnthropic:
 		if convertResponsesShape {
-			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, "")
+			return s.forwardResponsesViaNativeAnthropic(ctx, c, account, body, defaultMappedModel)
 		}
 		// CC 入站经 CC→Responses→Anthropic 转换链直通供应商原生 Anthropic 端点。
 		return s.forwardChatCompletionsViaNativeAnthropic(ctx, c, account, body, defaultMappedModel)
 	case APIProtocolChatCompletions:
 		if convertResponsesShape {
+			originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+			billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
+			upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+			if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, body); policyErr != nil {
+				if IsReasoningEffortPolicyDenied(policyErr) {
+					MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+					writeChatCompletionsError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+				}
+				return nil, policyErr
+			} else if changed {
+				body = cappedBody
+			}
 			chatBody, err := s.convertResponsesShapedChatBody(body)
 			if err != nil {
 				return nil, err
@@ -351,7 +363,26 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		}
 	}
 
-	// 4b. Apply OpenAI fast policy (may filter service_tier or block the request).
+	// 4b. Apply post-mapping GPT-6.3 Persistent ceiling, sampling cleanup, and OpenAI fast policy.
+	if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, responsesBody); policyErr != nil {
+		if IsReasoningEffortPolicyDenied(policyErr) {
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+			writeChatCompletionsError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+		}
+		return nil, policyErr
+	} else if changed {
+		responsesBody = cappedBody
+		if responsesReq != nil {
+			if effort := strings.TrimSpace(gjson.GetBytes(responsesBody, "reasoning.effort").String()); effort != "" {
+				if responsesReq.Reasoning == nil {
+					responsesReq.Reasoning = &apicompat.ResponsesReasoning{}
+				}
+				responsesReq.Reasoning.Effort = effort
+			} else if responsesReq.Reasoning != nil {
+				responsesReq.Reasoning.Effort = ""
+			}
+		}
+	}
 	responsesBody, _, err = normalizeGPT6ResponsesSampling(responsesBody, upstreamModel)
 	if err != nil {
 		return nil, err
