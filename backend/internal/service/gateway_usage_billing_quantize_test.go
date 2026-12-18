@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,6 +65,11 @@ func (s *quantizedBillingNotifierStub) CheckBalanceAfterDeduction(_ context.Cont
 }
 
 func (s *quantizedBillingNotifierStub) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, _ string) {
+	s.CheckBalanceAfterDeduction(ctx, user, oldBalance, cost)
+}
+
+func (s *quantizedBillingNotifierStub) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, _ string) {
+	cost, _ := decimal.NewFromFloat(oldBalance).Sub(decimal.NewFromFloat(newBalance)).Round(UsageBillingMonetaryScale).Float64()
 	s.CheckBalanceAfterDeduction(ctx, user, oldBalance, cost)
 }
 

@@ -3806,6 +3806,28 @@
         </div>
       </div>
 
+      <!-- Codex 视频读取桥接（仅 OpenAI OAuth） -->
+      <div
+        v-if="form.platform === 'openai' && form.type === 'oauth'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexVideoReadBridge') }}</label>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.openai.codexVideoReadBridgeDesc') }}
+            </p>
+          </div>
+          <div class="w-52 flex-shrink-0">
+            <Select
+              v-model="codexVideoReadBridgeMode"
+              data-testid="create-codex-video-read-bridge-select"
+              :options="codexVideoReadBridgeModeOptions"
+            />
+          </div>
+        </div>
+      </div>
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
         v-if="form.platform === 'openai' && form.type === 'oauth'"
@@ -5098,6 +5120,13 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
+type CodexVideoReadBridgeMode = 'inherit' | 'enabled' | 'disabled'
+const codexVideoReadBridgeMode = ref<CodexVideoReadBridgeMode>('inherit')
+const codexVideoReadBridgeModeOptions = computed(() => [
+  { value: 'inherit' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeInherit') },
+  { value: 'enabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeEnabled') },
+  { value: 'disabled' as CodexVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeDisabled') },
+])
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
 // Codex session imports may update an existing account. Keep its configured
@@ -5676,6 +5705,7 @@ watch(
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
+      codexVideoReadBridgeMode.value = 'inherit'
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
@@ -5709,6 +5739,7 @@ watch(
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
+      codexVideoReadBridgeMode.value = 'inherit'
     }
     if (platform !== 'openai' || category !== 'apikey') {
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
@@ -6146,6 +6177,7 @@ const resetForm = () => {
   codexCLIOnlyEnabled.value = false
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
+  codexVideoReadBridgeMode.value = 'inherit'
   codexFingerprintMode.value = 'off'
   codexFingerprintModeTouched.value = false
   anthropicPassthroughEnabled.value = false
@@ -6266,6 +6298,14 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.codex_request_compression = true
   } else {
     delete extra.codex_request_compression
+  }
+  delete extra.codex_video_read_bridge_enabled
+  if (form.type === 'oauth' && codexVideoReadBridgeMode.value === 'enabled') {
+    extra.codex_video_read_bridge = true
+  } else if (form.type === 'oauth' && codexVideoReadBridgeMode.value === 'disabled') {
+    extra.codex_video_read_bridge = false
+  } else {
+    delete extra.codex_video_read_bridge
   }
   // Persist off as well as every opt-in mode so rolling old/new servers read
   // the same value from the shared database.

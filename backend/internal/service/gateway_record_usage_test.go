@@ -712,7 +712,9 @@ func TestUsageBillingAppliedBalanceDeductionRecognizesEntitlementFallback(t *tes
 	result := &UsageBillingApplyResult{Applied: true, NewBalance: &newBalance}
 
 	require.True(t, usageBillingAppliedBalanceDeduction(p, result))
-	require.Equal(t, 10.0, resolveOldBalance(p, result))
+	oldBalance, gotNewBalance := resolveBalanceTransition(p, result)
+	require.Equal(t, 10.0, oldBalance)
+	require.Equal(t, 8.0, gotNewBalance)
 	require.False(t, usageBillingAppliedBalanceDeduction(&postUsageBillingParams{
 		Cost:               &CostBreakdown{ActualCost: 2},
 		User:               &User{ID: 601},

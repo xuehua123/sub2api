@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -67,6 +68,14 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		logRequestBodyParseFailure(reqLog, body, nil)
 		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
+	}
+	if h.openAIGatewayService != nil && openaivideo.MayContainVideoReference(body) {
+		if _, matched, _ := openaivideo.Reference(body); matched &&
+			(h.openAIGatewayService.IsCodexVideoReadBridgeEnabled(c.Request.Context(), nil, apiKey) ||
+				h.openAIGatewayService.IsCodexVideoReadBridgeEnabledForAPIKey(c.Request.Context(), apiKey)) {
+			h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "video_read requires an OpenAI OAuth group")
+			return
+		}
 	}
 
 	// Extract model and stream using gjson (like OpenAI handler)
@@ -155,13 +164,18 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 
+	// 非流式：客户端断开后继续等上游跑完并计费，期间保持并发名额（见 prepareNonStreamDisconnectDrain）
+	slotCtx, nonStreamDrain, cleanupNonStreamDrain := h.prepareNonStreamDisconnectDrain(c, reqLog, reqStream)
+	defer cleanupNonStreamDrain()
+	requestCtx = c.Request.Context() // 后续转发沿用 requestCtx，需带上续跑策略
+
 	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted)
 	if err != nil {
 		reqLog.Warn("gateway.responses.user_slot_acquire_failed", zap.Error(err))
 		h.handleConcurrencyError(c, err, "user", streamStarted)
 		return
 	}
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -457,7 +471,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 
 		// 5. Forward request
 		// 渠道模型映射只作用于本次账号尝试：池请求按选中平台的渠道映射（attempt
@@ -550,6 +564,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
 		}
+		nonStreamDrain.noteForward(account, result, err)
 
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
@@ -571,7 +586,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				Subscription:               subscription,
 				Entitlement:                subscriptionEntitlement,
 				EntitlementBalanceFallback: entitlementBalanceFallback,
-				AllowEntitlementOverage:    reqStream,
+				AllowEntitlementOverage:    reqStream || nonStreamClientDisconnected(c, nonStreamDrain),
 				Sync:                       !reqStream,
 				QuotaPlatform:              quotaPlatform,
 				PricingAt:                  pricingAt,
@@ -589,7 +604,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					zap.Int64("account_id", account.ID),
 					zap.Error(err),
 				)
+				return
 			}
+			logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 		}
 
 		// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
@@ -619,7 +636,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				PricingAt:                  pricingAt,
 				Entitlement:                subscriptionEntitlement,
 				EntitlementBalanceFallback: entitlementBalanceFallback,
-				AllowEntitlementOverage:    reqStream,
+				AllowEntitlementOverage:    reqStream || nonStreamClientDisconnected(c, nonStreamDrain),
 				InboundEndpoint:            inboundEndpoint,
 				UpstreamEndpoint:           upstreamEndpoint,
 				UserAgent:                  userAgent,
@@ -650,6 +667,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					zap.Error(err),
 				)
 				return
+			} else {
+				logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 			}
 		}
 

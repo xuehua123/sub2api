@@ -193,9 +193,12 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 			return
 		}
 
-		// skipBilling: /v1/usage 只需鉴权，跳过所有计费执行
+		// skipBilling: /v1/usage、/v1/sub2api/billing、异步图片任务查询和临时视频文件删除只需鉴权，跳过所有计费执行
 		billingInfoRequest := c.Request.URL.Path == "/v1/sub2api/billing"
-		skipBilling := c.Request.URL.Path == "/v1/usage" || billingInfoRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		skipBilling := c.Request.URL.Path == "/v1/usage" ||
+			billingInfoRequest ||
+			isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) ||
+			isStagedFileDelete(c.Request.Method, c.Request.URL.Path)
 
 		if !skipBilling {
 			if status, code, message, blocked := apiKeyStatusBlock(apiKey); blocked {
@@ -268,7 +271,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					apiKey,
 					subscriptionSwitchRequestForContext(c),
 					currentGroupUnavailable,
-					isMonthlyCycleBillableRequest(c) || isMonthlyCycleWebSocketRequest(c),
+					isMonthlyCycleBillableRequest(c) || isMonthlyCycleWebSocketRequest(c) || isStagedFilesUploadRequest(c),
 				)
 				if entErr != nil {
 					AbortWithError(c, subscriptionErrorStatus(entErr), subscriptionErrorCode(entErr), subscriptionErrorMessage(entErr))
@@ -542,6 +545,8 @@ func isOpenAICompatibleAPIKeyRequest(c *gin.Context) bool {
 		"/openai/v1/responses",
 		"/responses",
 		"/backend-api/codex/responses",
+		"/v1/files",
+		"/files",
 	} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
@@ -555,6 +560,21 @@ func isAsyncImageTaskRead(method, path string) bool {
 		return false
 	}
 	return strings.HasPrefix(path, "/v1/images/tasks/") || strings.HasPrefix(path, "/images/tasks/")
+}
+
+func isStagedFileDelete(method, path string) bool {
+	if method != http.MethodDelete {
+		return false
+	}
+	return strings.HasPrefix(path, "/v1/files/") || strings.HasPrefix(path, "/files/")
+}
+
+func isStagedFilesUploadRequest(c *gin.Context) bool {
+	if c == nil || c.Request == nil || c.Request.URL == nil || c.Request.Method != http.MethodPost {
+		return false
+	}
+	path := strings.TrimRight(c.Request.URL.Path, "/")
+	return path == "/v1/files" || path == "/files"
 }
 
 // GetAPIKeyFromContext 从上下文中获取API key
