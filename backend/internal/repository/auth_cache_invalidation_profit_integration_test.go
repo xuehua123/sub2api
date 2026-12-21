@@ -105,6 +105,7 @@ func TestAuthCacheInvalidationTrigger_AuthSnapshotColumns(t *testing.T) {
 		"image_price_1k":                       "image_price_1k = 0.01",
 		"image_price_2k":                       "image_price_2k = 0.02",
 		"image_price_4k":                       "image_price_4k = 0.04",
+		"image_price_8k":                       "image_price_8k = 0.08",
 		"video_rate_independent":               "video_rate_independent = true",
 		"video_rate_multiplier":                "video_rate_multiplier = 0.7",
 		"video_price_480p":                     "video_price_480p = 0.10",
@@ -126,6 +127,7 @@ func TestAuthCacheInvalidationTrigger_AuthSnapshotColumns(t *testing.T) {
 		"allow_messages_dispatch":              "allow_messages_dispatch = true",
 		"allow_live":                           "allow_live = true",
 		"force_openai_fast":                    "force_openai_fast = true",
+		"force_openai_ultrafast":               "force_openai_ultrafast = true",
 		"free_openai_fast":                     "free_openai_fast = true",
 		"default_mapped_model":                 "default_mapped_model = 'gpt-5'",
 		"messages_dispatch_model_config":       `messages_dispatch_model_config = '{"default_model": "gpt-5"}'::jsonb`,
@@ -140,6 +142,7 @@ func TestAuthCacheInvalidationTrigger_AuthSnapshotColumns(t *testing.T) {
 		"peak_start":                           "peak_start = '08:00'",
 		"peak_end":                             "peak_end = '09:00'",
 		"peak_rate_multiplier":                 "peak_rate_multiplier = 1.2",
+		"require_privacy_set":                  "require_privacy_set = true",
 	} {
 		t.Run(name, func(t *testing.T) {
 			clear()

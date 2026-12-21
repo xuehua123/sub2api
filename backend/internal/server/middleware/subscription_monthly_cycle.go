@@ -15,7 +15,7 @@ func isMonthlyCycleBillableRequest(c *gin.Context) bool {
 	}
 	// 显式缓存的创建和有效期修改产生存储费，使用同一权益周期准入。
 	path := strings.TrimSuffix(c.Request.URL.Path, "/")
-	if c.Request.Method == http.MethodPost && path == "/v1beta/cachedContents" ||
+	if c.Request.Method == http.MethodPost && (path == "/v1beta/cachedContents" || path == "/v1beta/interactions") ||
 		c.Request.Method == http.MethodPatch && strings.HasPrefix(path, "/v1beta/cachedContents/") {
 		return true
 	}
@@ -27,7 +27,7 @@ func isMonthlyCycleBillableRequest(c *gin.Context) bool {
 			return true
 		}
 	}
-	for _, suffix := range []string{"/messages", "/responses", "/responses/compact", "/chat/completions", "/completions", "/embeddings", "/images/generations", "/images/edits", "/images/generations/async", "/images/edits/async", "/images/batches", "/videos", "/videos/generations", "/videos/edits", "/videos/extensions", "/audio/speech", "/audio/transcriptions", "/audio/translations", "/tts", "/stt"} {
+	for _, suffix := range []string{"/messages", "/responses", "/responses/compact", "/chat/completions", "/completions", "/embeddings", "/systemone", "/images/generations", "/images/edits", "/images/generations/async", "/images/edits/async", "/images/batches", "/videos", "/videos/generations", "/videos/edits", "/videos/extensions", "/audio/speech", "/audio/transcriptions", "/audio/translations", "/tts", "/stt"} {
 		if strings.HasSuffix(path, suffix) {
 			return true
 		}

@@ -62,6 +62,7 @@ const makeGroup = (overrides: Partial<Group>): Group => ({
   image_price_1k: null,
   image_price_2k: null,
   image_price_4k: null,
+  image_price_8k: null,
   video_rate_independent: false,
   video_rate_multiplier: 1,
   video_price_480p: null,

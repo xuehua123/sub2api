@@ -100,22 +100,25 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
+		// For index.html, always serve with injected settings
 		if cleanPath == "index.html" {
-			s.serveIndexHTML(c)
-			return
-		}
-
-		if !s.fileExists(cleanPath) {
-			if isFrontendAssetPath(cleanPath) {
-				serveMissingFrontendAsset(c)
-				return
-			}
 			s.serveIndexHTML(c)
 			return
 		}
 
 		// Try local override first
 		if s.tryServeOverride(c, cleanPath) {
+			return
+		}
+
+		// Missing embedded files: return 404 + no-store for /assets/* and root static assets so version
+		// transitions never serve or cache index.html as a JS/CSS bundle.
+		if !s.fileExists(cleanPath) {
+			if isEmbeddedAssetPath(cleanPath) || isFrontendAssetPath(cleanPath) {
+				serveMissingAsset(c)
+				return
+			}
+			s.serveIndexHTML(c)
 			return
 		}
 
@@ -337,25 +340,32 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
-		if file, err := distFS.Open(cleanPath); err == nil {
-			_ = file.Close()
-			// Try local override first
+		if cleanPath != "index.html" {
 			if tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
 			}
+		}
+
+		if file, err := distFS.Open(cleanPath); err == nil {
+			_ = file.Close()
 			applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
 			fileServer.ServeHTTP(c.Writer, c.Request)
 			c.Abort()
 			return
 		}
 
-		if isFrontendAssetPath(cleanPath) {
-			serveMissingFrontendAsset(c)
+		if cleanPath != "index.html" && (isEmbeddedAssetPath(cleanPath) || isFrontendAssetPath(cleanPath)) {
+			serveMissingAsset(c)
 			return
 		}
-
 		serveIndexHTML(c, distFS)
 	}
+}
+
+func serveMissingAsset(c *gin.Context) {
+	c.Header("Cache-Control", missingAssetCacheControl)
+	c.String(http.StatusNotFound, "Frontend asset not found")
+	c.Abort()
 }
 
 // tryServeOverrideFile is a standalone version of tryServeOverride for legacy usage.
@@ -422,12 +432,6 @@ func isFrontendAssetPath(cleanPath string) bool {
 	default:
 		return false
 	}
-}
-
-func serveMissingFrontendAsset(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	c.String(http.StatusNotFound, "Frontend asset not found")
-	c.Abort()
 }
 
 func serveIndexHTML(c *gin.Context, fsys fs.FS) {

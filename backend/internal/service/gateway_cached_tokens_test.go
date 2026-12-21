@@ -716,4 +716,30 @@ func TestAnthropicCachedTokensInInput_Round5PromptTotalAndStreamingRegressions(t
 		assert.Equal(t, 400, res.CacheReadInputTokens)
 		assert.Equal(t, 50, res.OutputTokens)
 	})
+
+	t.Run("non-streaming refusal marks reconciled cached token usage", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		body := `{"id":"msg_refusal","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"refusal","content":[{"type":"text","text":"declined"}],"usage":{"input_tokens":1000,"cache_read_input_tokens":400,"output_tokens":50}}`
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		acc := &Account{
+			ID:       42,
+			Platform: PlatformAnthropic,
+			Extra:    map[string]any{"anthropic_cached_tokens_in_input": true},
+		}
+		res, err := gw.handleNonStreamingResponse(context.Background(), resp, c, acc, "claude-sonnet-4-5", "claude-sonnet-4-5")
+		require.NoError(t, err)
+		assert.Equal(t, 600, res.InputTokens)
+		assert.Equal(t, 400, res.CacheReadInputTokens)
+		mark := GetOpsCyberPolicy(c)
+		require.NotNil(t, mark)
+		assert.Equal(t, 1000, mark.UpstreamInTok)
+		assert.Equal(t, 50, mark.UpstreamOutTok)
+	})
 }

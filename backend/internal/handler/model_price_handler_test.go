@@ -932,6 +932,122 @@ func TestModelPriceMultiplier_TokenImageOutputDoesNotSelectImageMultiplier(t *te
 	}
 }
 
+func TestModelsForGroup_IndependentImageTokenMultiplierSplit(t *testing.T) {
+	h := &ModelPriceHandler{pricingService: stubModelPriceCatalog{
+		prices: map[string]*service.LiteLLMModelPricing{
+			"gpt-image-2": {
+				LiteLLMProvider:         "openai",
+				InputCostPerToken:       5e-6,
+				OutputCostPerToken:      12e-6,
+				InputCostPerImageToken:  8e-6,
+				OutputCostPerImageToken: 30e-6,
+			},
+			"gemini-3.1-flash-live-preview": {
+				LiteLLMProvider:        "gemini",
+				InputCostPerToken:      0.75e-6,
+				InputCostPerImageToken: 1e-6,
+				OutputCostPerToken:     4.5e-6,
+			},
+		},
+	}}
+	channels := []service.AvailableChannel{{
+		ID: 1, Name: "mixed", Status: service.StatusActive,
+		Groups: []service.AvailableGroupRef{{ID: 46}},
+		SupportedModels: []service.SupportedModel{
+			{Name: "gpt-image-2", Platform: service.PlatformOpenAI, BillingModel: "gpt-image-2"},
+			{Name: "gemini-3.1-flash-live-preview", Platform: service.PlatformOpenAI, BillingModel: "gemini-3.1-flash-live-preview"},
+		},
+	}}
+
+	models := h.modelsForGroup(channels, nil, modelPriceGroupDTO{
+		ID: 46, Platform: service.PlatformOpenAI,
+		EffectiveMultiplier:  0.5,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  1.5,
+	}, 7, false, nil)
+	require.Len(t, models, 2)
+
+	byName := map[string]modelPriceModelDTO{}
+	for _, m := range models {
+		byName[m.Name] = m
+	}
+
+	imgModel := byName["gpt-image-2"]
+	require.InDelta(t, 0.5, imgModel.Multiplier, 1e-12)
+	require.Nil(t, imgModel.CheaperFactor, "mixed text/image multipliers should not show a single contradictory discount badge")
+	require.InDelta(t, 2.5, *imgModel.Actual.InputUSDPerM, 1e-12)
+	require.InDelta(t, 6.0, *imgModel.Actual.OutputUSDPerM, 1e-12)
+	require.InDelta(t, 12.0, *imgModel.Actual.ImageInputUSDPerM, 1e-12)
+	require.InDelta(t, 84.0, *imgModel.Actual.ImageInputCNYPerM, 1e-12)
+	require.InDelta(t, 45.0, *imgModel.Actual.ImageOutputUSDPerM, 1e-12)
+	require.InDelta(t, 315.0, *imgModel.Actual.ImageOutputCNYPerM, 1e-12)
+	require.NotEmpty(t, imgModel.PriceTiers)
+	require.InDelta(t, 12.0, *imgModel.PriceTiers[0].Actual.ImageInputUSDPerM, 1e-12)
+	require.InDelta(t, 45.0, *imgModel.PriceTiers[0].Actual.ImageOutputUSDPerM, 1e-12)
+
+	// Vision-input-only model (no image output) stays on text multiplier.
+	liveModel := byName["gemini-3.1-flash-live-preview"]
+	require.InDelta(t, 0.5, liveModel.Multiplier, 1e-12)
+	require.InDelta(t, 0.375, *liveModel.Actual.InputUSDPerM, 1e-12)
+	require.InDelta(t, 0.5, *liveModel.Actual.ImageInputUSDPerM, 1e-12)
+
+	// Explicit zero independent image rate zeroes image token display prices while keeping text prices.
+	freeImgModels := h.modelsForGroup(channels, nil, modelPriceGroupDTO{
+		ID: 46, Platform: service.PlatformOpenAI,
+		EffectiveMultiplier:  0.5,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  0,
+	}, 7, false, nil)
+	freeByName := map[string]modelPriceModelDTO{}
+	for _, m := range freeImgModels {
+		freeByName[m.Name] = m
+	}
+	freeImg := freeByName["gpt-image-2"]
+	require.InDelta(t, 2.5, *freeImg.Actual.InputUSDPerM, 1e-12)
+	require.Zero(t, *freeImg.Actual.ImageInputUSDPerM)
+	require.Zero(t, *freeImg.Actual.ImageOutputUSDPerM)
+
+	// Pure image-token model uses independent image multiplier for Multiplier and CheaperFactor.
+	pureH := &ModelPriceHandler{pricingService: stubModelPriceCatalog{
+		prices: map[string]*service.LiteLLMModelPricing{
+			"pure-img-token": {
+				LiteLLMProvider:         "openai",
+				InputCostPerImageToken:  8e-6,
+				OutputCostPerImageToken: 30e-6,
+			},
+		},
+	}}
+	pureChannels := []service.AvailableChannel{{
+		ID: 1, Name: "img", Status: service.StatusActive,
+		Groups:          []service.AvailableGroupRef{{ID: 46}},
+		SupportedModels: []service.SupportedModel{{Name: "pure-img-token", Platform: service.PlatformOpenAI, BillingModel: "pure-img-token"}},
+	}}
+	pureModels := pureH.modelsForGroup(pureChannels, nil, modelPriceGroupDTO{
+		ID: 46, Platform: service.PlatformOpenAI,
+		EffectiveMultiplier:  0.2,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  0.5,
+	}, 7, false, nil)
+	require.Len(t, pureModels, 1)
+	require.InDelta(t, 0.5, pureModels[0].Multiplier, 1e-12)
+	require.NotNil(t, pureModels[0].CheaperFactor)
+	require.InDelta(t, 2.0, *pureModels[0].CheaperFactor, 1e-12)
+	require.InDelta(t, 4.0, *pureModels[0].Actual.ImageInputUSDPerM, 1e-12)
+	require.InDelta(t, 15.0, *pureModels[0].Actual.ImageOutputUSDPerM, 1e-12)
+
+	// Pure image-token model with explicit free (0x) independent image rate has nil CheaperFactor.
+	freePureModels := pureH.modelsForGroup(pureChannels, nil, modelPriceGroupDTO{
+		ID: 46, Platform: service.PlatformOpenAI,
+		EffectiveMultiplier:  0.2,
+		ImageRateIndependent: true,
+		ImageRateMultiplier:  0,
+	}, 7, false, nil)
+	require.Len(t, freePureModels, 1)
+	require.Zero(t, freePureModels[0].Multiplier)
+	require.Nil(t, freePureModels[0].CheaperFactor)
+	require.Zero(t, *freePureModels[0].Actual.ImageOutputUSDPerM)
+}
+
 func TestPricingHasValues_IncludesImageInputExplicitZero(t *testing.T) {
 	zero := 0.0
 	require.True(t, pricingHasValues(&service.ChannelModelPricing{ImageInputPrice: &zero}))

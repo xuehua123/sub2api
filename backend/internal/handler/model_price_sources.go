@@ -282,13 +282,23 @@ func modelPriceConfiguredMedia(model modelPriceModelDTO, agg *modelAggregate, gr
 		}
 	} else {
 		for _, tier := range []struct {
-			label string
-			price *float64
-		}{{"1K", g.ImagePrice1K}, {"2K", g.ImagePrice2K}, {"4K", g.ImagePrice4K}} {
+			label    string
+			price    *float64
+			explicit bool
+		}{
+			{"1K", g.ImagePrice1K, false},
+			{"2K", g.ImagePrice2K, false},
+			{"4K", g.ImagePrice4K, false},
+			{"8K", g.ImagePrice8K, true},
+		} {
 			price := tier.price
 			groupMediaTier = groupMediaTier || catalogScaled(price, 1) != nil
 			if price == nil && agg.pricingSource == service.PricingSourceChannel && (cardMode == service.BillingModeImage || cardMode == service.BillingModePerRequest) {
-				price = modelPriceMediaTierPrice(agg.pricing, tier.label)
+				if tier.explicit {
+					price = modelPriceExplicitMediaTierPrice(agg.pricing, tier.label)
+				} else {
+					price = modelPriceMediaTierPrice(agg.pricing, tier.label)
+				}
 			}
 			appendTier(tier.label, price)
 		}
@@ -323,12 +333,18 @@ func modelPriceMediaProjection(original, model modelPriceModelDTO, mode, default
 	model.PricingSource = original.PricingSource
 	tiers := []modelPriceTierDTO{}
 	labels := []string{"1K", "2K", "4K"}
-	if strings.EqualFold(defaultTier, service.NormalizeVideoBillingResolutionOrDefault("")) {
+	isVideo := strings.EqualFold(defaultTier, service.NormalizeVideoBillingResolutionOrDefault(""))
+	if isVideo {
 		labels = []string{"480p", "720p", "1080p"}
 	}
 	for _, label := range labels {
 		if price := catalogScaled(modelPriceMediaTierPrice(pricing, label), 1); price != nil {
 			tiers = append(tiers, modelPriceTierDTO{Key: strings.ToLower(label), Label: label, Official: modelPriceValueDTO{PerRequestUSD: price}})
+		}
+	}
+	if !isVideo {
+		if price := catalogScaled(modelPriceExplicitMediaTierPrice(pricing, "8K"), 1); price != nil {
+			tiers = append(tiers, modelPriceTierDTO{Key: "8k", Label: "8K", Official: modelPriceValueDTO{PerRequestUSD: price}})
 		}
 	}
 	model.Official, tiers = modelPriceMediaDefaultTier(tiers, defaultTier)
@@ -351,7 +367,7 @@ func modelPriceMediaDefaultTier(tiers []modelPriceTierDTO, defaultTier string) (
 	return base.Official, append([]modelPriceTierDTO{base}, other...)
 }
 
-func modelPriceMediaTierPrice(pricing *service.ChannelModelPricing, label string) *float64 {
+func modelPriceExplicitMediaTierPrice(pricing *service.ChannelModelPricing, label string) *float64 {
 	if pricing == nil {
 		return nil
 	}
@@ -359,6 +375,16 @@ func modelPriceMediaTierPrice(pricing *service.ChannelModelPricing, label string
 		if strings.EqualFold(strings.TrimSpace(interval.TierLabel), label) && interval.PerRequestPrice != nil {
 			return interval.PerRequestPrice
 		}
+	}
+	return nil
+}
+
+func modelPriceMediaTierPrice(pricing *service.ChannelModelPricing, label string) *float64 {
+	if pricing == nil {
+		return nil
+	}
+	if price := modelPriceExplicitMediaTierPrice(pricing, label); price != nil {
+		return price
 	}
 	if interval := service.FindMatchingInterval(pricing.Intervals, 0); interval != nil && interval.PerRequestPrice != nil {
 		return interval.PerRequestPrice

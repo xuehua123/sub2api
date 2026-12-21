@@ -1179,7 +1179,18 @@ func (h *ModelPriceHandler) toModelPriceDTO(agg *modelAggregate, group modelPric
 	}
 
 	multiplier := modelPriceMultiplier(group, agg.billingMode, official)
-	priceTiers = actualizePriceTiers(priceTiers, multiplier, usdCNYRate)
+	imageTokenMultiplier := modelPriceImageTokenMultiplier(group, agg.billingMode, official, multiplier)
+	priceTiers = actualizePriceTiersWithImageTokenMultiplier(priceTiers, multiplier, imageTokenMultiplier, usdCNYRate)
+	displayMultiplier := multiplier
+	discountFactor := cheaperFactor(multiplier)
+	if imageTokenMultiplier != multiplier && priceValueHasPositiveImageTokenValues(official) {
+		if !priceValueHasPositiveNonImageTokenValues(official) {
+			displayMultiplier = imageTokenMultiplier
+			discountFactor = cheaperFactor(imageTokenMultiplier)
+		} else {
+			discountFactor = nil
+		}
+	}
 
 	return modelPriceModelDTO{
 		CatalogPrice:    h.catalogPriceForModel(agg),
@@ -1190,10 +1201,10 @@ func (h *ModelPriceHandler) toModelPriceDTO(agg *modelAggregate, group modelPric
 		BillingMode:     agg.billingMode,
 		PricingSource:   source,
 		Official:        official,
-		Actual:          actualPriceValue(official, multiplier, usdCNYRate),
+		Actual:          actualPriceValueWithImageTokenMultiplier(official, multiplier, imageTokenMultiplier, usdCNYRate),
 		PriceTiers:      priceTiers,
-		Multiplier:      multiplier,
-		CheaperFactor:   cheaperFactor(multiplier),
+		Multiplier:      displayMultiplier,
+		CheaperFactor:   discountFactor,
 		ChannelNames:    sortedSetKeys(agg.channelNames),
 		OfficialMissing: officialMissing,
 	}
@@ -1593,10 +1604,21 @@ func basePriceTier(v modelPriceValueDTO) []modelPriceTierDTO {
 	}}
 }
 
+func modelPriceImageTokenMultiplier(group modelPriceGroupDTO, billingMode string, official modelPriceValueDTO, textMultiplier float64) float64 {
+	if billingMode == string(service.BillingModeToken) && group.ImageRateIndependent && official.ImageOutputUSDPerM != nil {
+		return modelPriceMultiplier(group, string(service.BillingModeImage), official)
+	}
+	return textMultiplier
+}
+
 func actualizePriceTiers(tiers []modelPriceTierDTO, multiplier, usdCNYRate float64) []modelPriceTierDTO {
+	return actualizePriceTiersWithImageTokenMultiplier(tiers, multiplier, multiplier, usdCNYRate)
+}
+
+func actualizePriceTiersWithImageTokenMultiplier(tiers []modelPriceTierDTO, multiplier, imageTokenMultiplier, usdCNYRate float64) []modelPriceTierDTO {
 	out := make([]modelPriceTierDTO, 0, len(tiers))
 	for _, tier := range tiers {
-		tier.Actual = actualPriceValue(tier.Official, multiplier, usdCNYRate)
+		tier.Actual = actualPriceValueWithImageTokenMultiplier(tier.Official, multiplier, imageTokenMultiplier, usdCNYRate)
 		out = append(out, tier)
 	}
 	return out
@@ -1606,6 +1628,18 @@ func priceValueHasValues(v modelPriceValueDTO) bool {
 	return v.InputUSDPerM != nil || v.ImageInputUSDPerM != nil || v.OutputUSDPerM != nil || v.CacheWriteUSDPerM != nil ||
 		v.CacheWrite5mUSDPerM != nil || v.CacheWrite1hUSDPerM != nil || v.CacheReadUSDPerM != nil ||
 		v.ImageOutputUSDPerM != nil || v.PerRequestUSD != nil
+}
+
+func priceValueHasPositiveNonImageTokenValues(v modelPriceValueDTO) bool {
+	positive := func(p *float64) bool { return p != nil && *p > 0 }
+	return positive(v.InputUSDPerM) || positive(v.OutputUSDPerM) || positive(v.CacheWriteUSDPerM) ||
+		positive(v.CacheWrite5mUSDPerM) || positive(v.CacheWrite1hUSDPerM) || positive(v.CacheReadUSDPerM) ||
+		positive(v.PerRequestUSD)
+}
+
+func priceValueHasPositiveImageTokenValues(v modelPriceValueDTO) bool {
+	return (v.ImageInputUSDPerM != nil && *v.ImageInputUSDPerM > 0) ||
+		(v.ImageOutputUSDPerM != nil && *v.ImageOutputUSDPerM > 0)
 }
 
 func priceValueFromChannel(p *service.ChannelModelPricing) modelPriceValueDTO {
@@ -1626,11 +1660,15 @@ func priceValueFromChannel(p *service.ChannelModelPricing) modelPriceValueDTO {
 }
 
 func actualPriceValue(v modelPriceValueDTO, multiplier, usdCNYRate float64) modelPriceActualDTO {
+	return actualPriceValueWithImageTokenMultiplier(v, multiplier, multiplier, usdCNYRate)
+}
+
+func actualPriceValueWithImageTokenMultiplier(v modelPriceValueDTO, multiplier, imageTokenMultiplier, usdCNYRate float64) modelPriceActualDTO {
 	return modelPriceActualDTO{
 		InputUSDPerM:        multiplyPtr(v.InputUSDPerM, multiplier),
 		InputCNYPerM:        multiplyPtr(v.InputUSDPerM, multiplier*usdCNYRate),
-		ImageInputUSDPerM:   multiplyPtr(v.ImageInputUSDPerM, multiplier),
-		ImageInputCNYPerM:   multiplyPtr(v.ImageInputUSDPerM, multiplier*usdCNYRate),
+		ImageInputUSDPerM:   multiplyPtr(v.ImageInputUSDPerM, imageTokenMultiplier),
+		ImageInputCNYPerM:   multiplyPtr(v.ImageInputUSDPerM, imageTokenMultiplier*usdCNYRate),
 		OutputUSDPerM:       multiplyPtr(v.OutputUSDPerM, multiplier),
 		OutputCNYPerM:       multiplyPtr(v.OutputUSDPerM, multiplier*usdCNYRate),
 		CacheWriteUSDPerM:   multiplyPtr(v.CacheWriteUSDPerM, multiplier),
@@ -1641,8 +1679,8 @@ func actualPriceValue(v modelPriceValueDTO, multiplier, usdCNYRate float64) mode
 		CacheWrite1hCNYPerM: multiplyPtr(v.CacheWrite1hUSDPerM, multiplier*usdCNYRate),
 		CacheReadUSDPerM:    multiplyPtr(v.CacheReadUSDPerM, multiplier),
 		CacheReadCNYPerM:    multiplyPtr(v.CacheReadUSDPerM, multiplier*usdCNYRate),
-		ImageOutputUSDPerM:  multiplyPtr(v.ImageOutputUSDPerM, multiplier),
-		ImageOutputCNYPerM:  multiplyPtr(v.ImageOutputUSDPerM, multiplier*usdCNYRate),
+		ImageOutputUSDPerM:  multiplyPtr(v.ImageOutputUSDPerM, imageTokenMultiplier),
+		ImageOutputCNYPerM:  multiplyPtr(v.ImageOutputUSDPerM, imageTokenMultiplier*usdCNYRate),
 		PerRequestUSD:       multiplyPtr(v.PerRequestUSD, multiplier),
 		PerRequestCNY:       multiplyPtr(v.PerRequestUSD, multiplier*usdCNYRate),
 	}
@@ -1786,8 +1824,7 @@ func normalizeConfiguredMultiplier(v float64) float64 {
 }
 
 func cheaperFactor(multiplier float64) *float64 {
-	multiplier = normalizeMultiplier(multiplier)
-	if multiplier <= 0 {
+	if multiplier <= 0 || math.IsNaN(multiplier) || math.IsInf(multiplier, 0) {
 		return nil
 	}
 	v := roundPrice(1 / multiplier)

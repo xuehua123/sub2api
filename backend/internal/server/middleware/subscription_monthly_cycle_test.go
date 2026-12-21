@@ -18,6 +18,8 @@ func TestMonthlyCycleBillableRequest(t *testing.T) {
 		{"GET", "/v1/usage", false}, {"GET", "/v1/sub2api/billing", false}, {"GET", "/v1/images/tasks/42", false},
 		{"POST", "/v1/messages/count_tokens", false}, {"POST", "/v1/responses/input_tokens", false},
 		{"POST", "/v1beta/cachedContents", true}, {"PATCH", "/v1beta/cachedContents/cache-id", true},
+		{"POST", "/v1beta/interactions", true}, {"GET", "/v1beta/interactions", false},
+		{"POST", "/v1/systemone", true}, {"GET", "/v1/systemone", false},
 		{"GET", "/v1beta/cachedContents", false}, {"GET", "/v1beta/cachedContents/cache-id", false}, {"DELETE", "/v1beta/cachedContents/cache-id", false},
 		{"GET", "/v1/models", false}, {"POST", "/v1/images/batches/42/cancel", false}, {"GET", "/v1/videos/42", false},
 	} {

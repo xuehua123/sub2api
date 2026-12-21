@@ -268,3 +268,8 @@ c678e772af21160efc875ef73bde29f4af594480:backend/internal/service/api_key_servic
 index/backend/internal/service/gemini_models_endpoints_test.go:generic-api-key:245
 worktree/backend/internal/service/gemini_models_endpoints_test.go:generic-api-key:245
 08fdfa61d8155c13356c7e859a2b7b738d83a144:backend/internal/service/gemini_models_endpoints_test.go:generic-api-key:245
+
+# Upstream v0.2.31 synthetic redaction unit-test fixtures in content_moderation_test.go and claude_safeguard_audit_test.go.
+4fd88284d7f2238cd9bfa3828e01041fda02f6ef:backend/internal/service/content_moderation_test.go:generic-api-key:431
+4fd88284d7f2238cd9bfa3828e01041fda02f6ef:backend/internal/service/content_moderation_test.go:jwt:431
+4fd88284d7f2238cd9bfa3828e01041fda02f6ef:backend/internal/service/claude_safeguard_audit_test.go:generic-api-key:21

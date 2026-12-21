@@ -118,6 +118,11 @@ RUN chmod +x /app/docker-entrypoint.sh
 # Expose port (can be overridden by SERVER_PORT env var)
 EXPOSE 8080
 
+# Container deployments manage lifecycle externally (Docker / Nginx blue-green);
+# disable process-level supervisor by default so PID 1 remains single-process and
+# honors container stop signals cleanly. Override with SUB2API_NO_SUPERVISOR=0 if needed.
+ENV SUB2API_NO_SUPERVISOR=1
+
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD wget -q -T 5 -O /dev/null http://localhost:${SERVER_PORT:-8080}/health || exit 1

@@ -429,6 +429,7 @@
               :batched-usage-loading="usageBatchLoadingByAccountId[String(row.id)] === true"
               :request-batched-usage="isDesktopViewport ? queueBatchedUsage : null"
               @account-updated="handleAccountUpdated"
+              @account-error="handleAccountError"
               @usage-loaded="handleAccountUsageLoaded(row.id, $event)"
             />
           </template>
@@ -2857,6 +2858,10 @@ const handleAccountUpdated = (updatedAccount: Account) => {
   refreshUpstreamConnections(true).catch((error) => {
     console.error('Failed to refresh shared upstream bindings after account update:', error)
   })
+}
+const handleAccountError = ({ id, message }: { id: number; message: string }) => {
+  const account = accounts.value.find(item => item.id === id)
+  if (account) handleAccountUpdated({ ...account, status: 'error', schedulable: false, error_message: message })
 }
 const formatExportTimestamp = () => {
   const now = new Date()
