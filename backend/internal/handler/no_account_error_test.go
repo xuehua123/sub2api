@@ -92,6 +92,87 @@ func TestCompositeNoAccountRuleKeepsOtherClassifications(t *testing.T) {
 	}
 }
 
+func TestCompositeNoAccountRulePreservesSanitizedMessageAndHeaders(t *testing.T) {
+	groupID := int64(88)
+	apiKey := &service.APIKey{GroupID: &groupID, Group: &service.Group{ID: groupID, Platform: service.PlatformComposite}}
+	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
+		HasAccountsInPool: true,
+		HasModelSupport:   true,
+		RetryAfterSeconds: 30,
+	}}
+	rawSelectionErr := fmt.Errorf("%w: internal pool=7 filtered=secret_account_details", service.ErrNoAvailableAccounts)
+
+	t.Run("unmatched rule keeps fork sanitized message and Retry-After", func(t *testing.T) {
+		c := newTestGinContextWithRequest()
+		c.Request = c.Request.WithContext(service.WithCompositeCandidatePlatforms(c.Request.Context(), []string{service.PlatformOpenAI}))
+		service.BindErrorPassthroughService(c, service.NewErrorPassthroughService(&errorPassthroughRepoStub{}, nil))
+
+		cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5", "gpt-5", service.PlatformOpenAI)
+		got := customizeCompositeNoAccountResponse(c, apiKey, rawSelectionErr, cls)
+
+		require.Equal(t, http.StatusServiceUnavailable, got.Status)
+		require.Equal(t, "Service temporarily unavailable", got.Message)
+		require.NotContains(t, got.Message, "secret_account_details")
+		require.Equal(t, "30", c.Writer.Header().Get("Retry-After"))
+	})
+
+	t.Run("matched passthrough_body rule keeps sanitized message, preserves Retry-After on 429, and honors skip_monitoring", func(t *testing.T) {
+		code429 := http.StatusTooManyRequests
+		svc := service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{
+			{
+				Enabled:         true,
+				Priority:        1,
+				MatchMode:       model.MatchModeAll,
+				Keywords:        []string{"composite_no_available_accounts"},
+				Platforms:       []string{service.PlatformAnthropic},
+				ResponseCode:    &code429,
+				PassthroughBody: true,
+				SkipMonitoring:  true,
+			},
+		}}, nil)
+		c := newTestGinContextWithRequest()
+		ctx := service.WithCompositeCandidatePlatforms(c.Request.Context(), []string{service.PlatformOpenAI, service.PlatformZhipu})
+		ctx = service.WithResolvedTargetPlatform(ctx, service.PlatformAnthropic)
+		c.Request = c.Request.WithContext(ctx)
+		service.BindErrorPassthroughService(c, svc)
+
+		cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "claude-opus-5-6", "claude-opus-5-6", service.PlatformAnthropic)
+		got := customizeCompositeNoAccountResponse(c, apiKey, rawSelectionErr, cls)
+
+		require.Equal(t, http.StatusTooManyRequests, got.Status)
+		require.Equal(t, "Service temporarily unavailable", got.Message)
+		require.Equal(t, "30", c.Writer.Header().Get("Retry-After"))
+		require.True(t, c.GetBool(service.OpsSkipPassthroughKey))
+	})
+
+	t.Run("resolved target platform takes precedence over candidate pool", func(t *testing.T) {
+		code400 := http.StatusBadRequest
+		msg := "zhipu only"
+		svc := service.NewErrorPassthroughService(&errorPassthroughRepoStub{rules: []*model.ErrorPassthroughRule{
+			{
+				Enabled:       true,
+				Priority:      1,
+				MatchMode:     model.MatchModeAll,
+				Keywords:      []string{"composite_no_available_accounts"},
+				Platforms:     []string{service.PlatformZhipu},
+				ResponseCode:  &code400,
+				CustomMessage: &msg,
+			},
+		}}, nil)
+		c := newTestGinContextWithRequest()
+		ctx := service.WithCompositeCandidatePlatforms(c.Request.Context(), []string{service.PlatformZhipu, service.PlatformOpenAI})
+		ctx = service.WithResolvedTargetPlatform(ctx, service.PlatformOpenAI)
+		c.Request = c.Request.WithContext(ctx)
+		service.BindErrorPassthroughService(c, svc)
+
+		cls := classifyNoAccountErrorFromGin(c, fd, apiKey, "gpt-5", "gpt-5", service.PlatformOpenAI)
+		got := customizeCompositeNoAccountResponse(c, apiKey, rawSelectionErr, cls)
+
+		require.Equal(t, http.StatusServiceUnavailable, got.Status)
+		require.Equal(t, "Service temporarily unavailable", got.Message)
+	})
+}
+
 func TestClassifyNoAccountError_NilDiagnoser_Falls503(t *testing.T) {
 	c := newTestGinContextWithRequest()
 	apiKey := &service.APIKey{GroupID: ptrInt64(7)}

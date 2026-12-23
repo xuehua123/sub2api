@@ -763,6 +763,85 @@ describe('admin UsageView entitlement usage observability', () => {
     expect(exportedRows[0]).toContain('Entitlement Overage Balance Fallback')
     expect(saveAsMock).toHaveBeenCalled()
   })
+
+  it('clears lower-bound pagination when applying entitlement_id filter and exports all pages with exact_total', async () => {
+    list.mockResolvedValueOnce({ items: [], total: 21, pages: 2, total_is_lower_bound: true })
+      .mockResolvedValueOnce({ items: [], total: 5, pages: 1 })
+
+    const wrapper = mountUsageView()
+    vi.advanceTimersByTime(120)
+    await flushPromises()
+
+    const pagination = wrapper.getComponent({ name: 'Pagination' })
+    expect(pagination.props('total')).toBe(21)
+    expect(pagination.props('totalIsLowerBound')).toBe(true)
+
+    await wrapper.find('[data-test="apply-entitlement-filter"]').trigger('click')
+    await flushPromises()
+
+    expect(list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, exact_total: false, entitlement_id: 321 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(pagination.props('total')).toBe(5)
+    expect(pagination.props('totalIsLowerBound')).toBe(false)
+
+    const makeRow = (idx: number) => ({
+      created_at: '2026-06-12T00:00:00Z',
+      user: { email: 'admin@example.com' },
+      api_key: { name: 'key-a' },
+      account: { name: 'account-a' },
+      model: 'gpt-5',
+      upstream_model: null,
+      reasoning_effort: null,
+      group: { name: 'sub-group' },
+      entitlement_id: 321,
+      billing_source: 'entitlement_quota',
+      inbound_endpoint: '/v1/responses',
+      upstream_endpoint: '/responses',
+      request_type: 'stream',
+      input_tokens: 10,
+      output_tokens: 20,
+      cache_read_tokens: 0,
+      cache_creation_tokens: 0,
+      input_cost: 0.001,
+      output_cost: 0.002,
+      cache_read_cost: 0,
+      cache_creation_cost: 0,
+      rate_multiplier: 1,
+      account_rate_multiplier: 1,
+      total_cost: 0.003,
+      actual_cost: 0.003,
+      first_client_flush_ms: null,
+      first_sse_event_ms: null,
+      first_token_ms: null,
+      duration_ms: 120,
+      request_id: `req-${idx}`,
+      user_agent: 'vitest',
+      ip_address: '127.0.0.1',
+    })
+
+    adminUsageList.mockReset()
+      .mockResolvedValueOnce({ total: 105, pages: 2, items: Array.from({ length: 100 }, (_, i) => makeRow(i)) })
+      .mockResolvedValueOnce({ total: 105, pages: 2, items: Array.from({ length: 5 }, (_, i) => makeRow(100 + i)) })
+
+    await wrapper.find('[data-test="export-usage"]').trigger('click')
+    await flushPromises()
+
+    expect(adminUsageList).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ page: 1, page_size: 100, exact_total: true, entitlement_id: 321 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    expect(adminUsageList).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ page: 2, page_size: 100, exact_total: true, entitlement_id: 321 }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+    const exportedRows = sheetAddAoaMock.mock.calls.flatMap((call: any[]) => call[1])
+    expect(exportedRows).toHaveLength(105)
+    expect(saveAsMock).toHaveBeenCalled()
+  })
 })
 
 describe('admin UsageView errors tab filter forwarding', () => {

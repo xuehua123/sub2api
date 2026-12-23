@@ -334,33 +334,35 @@ func validateCNProviderQuotaPayload(provider string, body []byte) error {
 
 		hasTier := false
 		limits := gjson.GetBytes(body, "limits")
-		if limits.Exists() && !limits.IsArray() {
-			return fmt.Errorf("invalid limits")
-		}
-		var detailErr error
-		limits.ForEach(func(_, item gjson.Result) bool {
-			detail := item.Get("detail")
-			if !detail.Exists() {
-				return true
+		if limits.Exists() && limits.Type != gjson.Null {
+			if !limits.IsArray() {
+				return fmt.Errorf("invalid limits")
 			}
-			if !detail.IsObject() || !validAmountPair(detail) {
-				detailErr = fmt.Errorf("invalid limits detail")
-				return false
+			var detailErr error
+			limits.ForEach(func(_, item gjson.Result) bool {
+				detail := item.Get("detail")
+				if !detail.Exists() {
+					return true
+				}
+				if !detail.IsObject() || !validAmountPair(detail) {
+					detailErr = fmt.Errorf("invalid limits detail")
+					return false
+				}
+				hasTier = true
+				return false // 解析器只消费首个 detail
+			})
+			if detailErr != nil {
+				return detailErr
 			}
-			hasTier = true
-			return false // 解析器只消费首个 detail
-		})
-		if detailErr != nil {
-			return detailErr
 		}
 
-		if usage := gjson.GetBytes(body, "usage"); usage.Exists() {
+		if usage := gjson.GetBytes(body, "usage"); usage.Exists() && usage.Type != gjson.Null {
 			if !usage.IsObject() || !validAmountPair(usage) {
 				return fmt.Errorf("invalid usage")
 			}
 			hasTier = true
 		}
-		if usages := gjson.GetBytes(body, "usages"); usages.Exists() {
+		if usages := gjson.GetBytes(body, "usages"); usages.Exists() && usages.Type != gjson.Null {
 			if !usages.IsObject() {
 				return fmt.Errorf("invalid usages")
 			}

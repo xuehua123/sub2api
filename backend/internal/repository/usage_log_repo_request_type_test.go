@@ -431,6 +431,16 @@ func TestUsageLogLookaheadReportsMinimumOnlyWhenMoreRowsExist(t *testing.T) {
 	}
 }
 
+func TestShouldUseFastUsageLogTotal(t *testing.T) {
+	require.True(t, shouldUseFastUsageLogTotal(usagestats.UsageLogFilters{}))
+	require.True(t, shouldUseFastUsageLogTotal(usagestats.UsageLogFilters{GroupID: 7}))
+	require.False(t, shouldUseFastUsageLogTotal(usagestats.UsageLogFilters{ExactTotal: true}))
+	require.False(t, shouldUseFastUsageLogTotal(usagestats.UsageLogFilters{UserID: 1}))
+	require.False(t, shouldUseFastUsageLogTotal(usagestats.UsageLogFilters{APIKeyID: 2}))
+	require.False(t, shouldUseFastUsageLogTotal(usagestats.UsageLogFilters{AccountID: 3}))
+	require.False(t, shouldUseFastUsageLogTotal(usagestats.UsageLogFilters{EntitlementID: 123}))
+}
+
 func TestUsageLogRepositoryListWithFiltersRequestTypePriority(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &usageLogRepository{sql: db}

@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
@@ -108,10 +109,16 @@ func TestValidateCNProviderQuotaPayloadRejectsEmptyOrInvalidResponses(t *testing
 		"usage": {"limit": 10000, "remaining": 4000}
 	}`)))
 	require.NoError(t, validateCNProviderQuotaPayload(PlatformKimi, []byte(`{
+		"limits": null,
+		"usage": null,
 		"usages": {
 			"limit_5h": null,
 			"limit_month_total": {"used_ratio": 0.5, "reset_time": "2027-01-01T00:00:00Z"}
 		}
+	}`)))
+	require.NoError(t, validateCNProviderQuotaPayload(PlatformKimi, []byte(`{
+		"limits": [{"detail": {"limit": 1000, "remaining": 600}}],
+		"usages": null
 	}`)))
 	require.NoError(t, validateCNProviderQuotaPayload(PlatformZhipu, []byte(`{
 		"success": true,
@@ -174,6 +181,131 @@ func TestValidateCNProviderQuotaPayloadRejectsEmptyOrInvalidResponses(t *testing
 	for _, body := range invalidOpenCodeGo {
 		require.Error(t, validateCNProviderQuotaPayload(PlatformOpenCodeGo, []byte(body)), body)
 	}
+}
+
+func TestCNProviderQuotaService_QueryUsage_Round1Branches(t *testing.T) {
+	t.Parallel()
+
+	t.Run("minimax business error is not shadowed by payload validator", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			body    string
+			wantErr string
+		}{
+			{
+				name:    "with status_msg",
+				body:    `{"base_resp":{"status_code":1004,"status_msg":"bad key"},"model_remains":[{"model_name":"general","current_interval_remaining_percent":50}]}`,
+				wantErr: "API error (1004): bad key",
+			},
+			{
+				name:    "empty status_msg fallback",
+				body:    `{"base_resp":{"status_code":1004,"status_msg":""}}`,
+				wantErr: "API error (1004): unknown minimax quota error",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				account := &Account{ID: 31, Platform: PlatformMiniMax, Type: AccountTypeAPIKey, Credentials: map[string]any{
+					"account_mode": AccountModeCoding, "api_key": "mm-key", "base_url": "https://api.minimax.cn/v1",
+				}}
+				repo := &zhipuQuotaMockRepo{account: account}
+				upstream := &zhipuQuotaMockUpstream{status: http.StatusOK, body: tc.body}
+				probe := NewCNProviderQuotaService(repo, nil, upstream, nil)
+
+				result, err := probe.QueryUsage(context.Background(), account.ID)
+				require.NoError(t, err)
+				require.False(t, result.Success)
+				require.True(t, result.CredentialValid)
+				require.False(t, result.Persisted)
+				require.Equal(t, tc.wantErr, result.Error)
+				require.Nil(t, repo.updates)
+			})
+		}
+	})
+
+	t.Run("minimax legacy api.minimaxi.com remaining percent", func(t *testing.T) {
+		account := &Account{ID: 32, Platform: PlatformMiniMax, Type: AccountTypeAPIKey, Credentials: map[string]any{
+			"account_mode": AccountModeCoding, "api_key": "mm-key", "base_url": "https://api.minimaxi.com/v1",
+		}}
+		repo := &zhipuQuotaMockRepo{account: account}
+		upstream := &zhipuQuotaMockUpstream{status: http.StatusOK, body: `{
+			"base_resp":{"status_code":0},
+			"current_subscribe_title":"Max",
+			"model_remains":[{
+				"model_name":"general",
+				"current_interval_remaining_percent":25,
+				"end_time":1700000000000,
+				"current_weekly_status":1,
+				"current_weekly_remaining_percent":40,
+				"weekly_end_time":1700604800000
+			}]
+		}`}
+		probe := NewCNProviderQuotaService(repo, nil, upstream, nil)
+
+		result, err := probe.QueryUsage(context.Background(), account.ID)
+		require.NoError(t, err)
+		require.True(t, result.Success)
+		require.True(t, result.Persisted)
+		require.Equal(t, "Max", result.PlanLevel)
+		require.Equal(t, "https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains", upstream.lastReq.URL.String())
+		require.Len(t, result.Tiers, 2)
+		require.Equal(t, 75.0, result.Tiers[0].UsedPercent)
+		require.Equal(t, 60.0, result.Tiers[1].UsedPercent)
+		require.Equal(t, 75.0, repo.updates["minimax_5h_used_percent"])
+		require.Equal(t, 60.0, repo.updates["minimax_weekly_used_percent"])
+		require.Nil(t, repo.updates["minimax_monthly_used_percent"])
+	})
+
+	t.Run("opencode_go valid and invalid responses", func(t *testing.T) {
+		account := &Account{ID: 33, Platform: PlatformOpenCodeGo, Type: AccountTypeAPIKey, Credentials: map[string]any{
+			"account_mode": AccountModeGo, "api_key": "oc-key", "base_url": DefaultOpenCodeGoBaseURL,
+		}}
+
+		repoOK := &zhipuQuotaMockRepo{account: account}
+		upstreamOK := &zhipuQuotaMockUpstream{status: http.StatusOK, body: `{
+			"usage":{"rolling":{"percent":15,"resetsAt":"2026-12-24T05:00:00Z"}}
+		}`}
+		resultOK, err := NewCNProviderQuotaService(repoOK, nil, upstreamOK, nil).QueryUsage(context.Background(), account.ID)
+		require.NoError(t, err)
+		require.True(t, resultOK.Success)
+		require.True(t, resultOK.Persisted)
+		require.Equal(t, "OpenCode Go", resultOK.PlanLevel)
+		require.Equal(t, 15.0, repoOK.updates["opencode_go_5h_used_percent"])
+		require.Nil(t, repoOK.updates["opencode_go_weekly_used_percent"])
+
+		repoBad := &zhipuQuotaMockRepo{account: account}
+		upstreamBad := &zhipuQuotaMockUpstream{status: http.StatusOK, body: `{"usage":{}}`}
+		resultBad, err := NewCNProviderQuotaService(repoBad, nil, upstreamBad, nil).QueryUsage(context.Background(), account.ID)
+		require.NoError(t, err)
+		require.False(t, resultBad.Success)
+		require.True(t, resultBad.CredentialValid)
+		require.False(t, resultBad.Persisted)
+		require.Contains(t, resultBad.Error, "Invalid API response:")
+		require.Nil(t, repoBad.updates)
+	})
+
+	t.Run("kimi monthly usages payload with top-level nulls", func(t *testing.T) {
+		account := &Account{ID: 34, Platform: PlatformKimi, Type: AccountTypeAPIKey, Credentials: map[string]any{
+			"account_mode": AccountModeCoding, "api_key": "kimi-key", "base_url": "https://api.kimi.com/coding",
+		}}
+		repo := &zhipuQuotaMockRepo{account: account}
+		upstream := &zhipuQuotaMockUpstream{status: http.StatusOK, body: `{
+			"limits": null,
+			"usage": null,
+			"usages": {
+				"limit_5h": null,
+				"limit_month_total": {"used_ratio": 0.5, "reset_time": "2027-01-01T00:00:00Z"}
+			}
+		}`}
+		result, err := NewCNProviderQuotaService(repo, nil, upstream, nil).QueryUsage(context.Background(), account.ID)
+		require.NoError(t, err)
+		require.True(t, result.Success)
+		require.True(t, result.Persisted)
+		require.Len(t, result.Tiers, 1)
+		require.Equal(t, "monthly", result.Tiers[0].Window)
+		require.Equal(t, 50.0, result.Tiers[0].UsedPercent)
+		require.Equal(t, 50.0, repo.updates["kimi_monthly_used_percent"])
+		require.Nil(t, repo.updates["kimi_weekly_used_percent"])
+	})
 }
 
 // TestCNMillisToRFC3339 秒级（<1e12）按秒、毫秒级按毫秒处理；非正返回空串。
