@@ -42,13 +42,6 @@ exceptions:
     mitigation: "No zero-size custom generators in codebase; upgrade when nanoid releases fix"
     expires_on: "2026-10-13"
     owner: "security@your-domain"
-  - package: parse5
-    advisory: "GHSA-wp8c-jm64-5g84"
-    severity: high
-    reason: "Transitive devDependency of jsdom 24 and unused @lobehub/ui MDX stack; never bundled or executed in production browser runtime"
-    mitigation: "Not reachable in production bundle; upgrade jsdom/parse5 to >=8.1.1 with pnpm 9 before expiry"
-    expires_on: "2027-01-31"
-    owner: "security@your-domain"
   - package: es-toolkit
     advisory: "GHSA-mc5p-3gj7-h877"
     severity: high

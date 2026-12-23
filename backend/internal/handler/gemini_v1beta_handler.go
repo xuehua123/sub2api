@@ -630,6 +630,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				if !cls.ModelNotFound {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 				}
+				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 				googleError(c, cls.Status, cls.Message)
 				return
 			}

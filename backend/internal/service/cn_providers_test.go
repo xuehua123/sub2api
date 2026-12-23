@@ -107,9 +107,26 @@ func TestValidateCNProviderQuotaPayloadRejectsEmptyOrInvalidResponses(t *testing
 		"limits": [{"detail": {"limit": 1000, "remaining": 600}}],
 		"usage": {"limit": 10000, "remaining": 4000}
 	}`)))
+	require.NoError(t, validateCNProviderQuotaPayload(PlatformKimi, []byte(`{
+		"usages": {
+			"limit_5h": null,
+			"limit_month_total": {"used_ratio": 0.5, "reset_time": "2027-01-01T00:00:00Z"}
+		}
+	}`)))
 	require.NoError(t, validateCNProviderQuotaPayload(PlatformZhipu, []byte(`{
 		"success": true,
 		"data": {"limits": [{"type": "TOKENS_LIMIT", "unit": 3, "percentage": 20}]}
+	}`)))
+	require.NoError(t, validateCNProviderQuotaPayload(PlatformMiniMax, []byte(`{
+		"base_resp": {"status_code": 0},
+		"model_remains": [{"model_name": "general", "current_interval_status": 1, "current_interval_used_percent": "12.5%"}]
+	}`)))
+	require.NoError(t, validateCNProviderQuotaPayload(PlatformMiniMax, []byte(`{
+		"base_resp": {"status_code": 0},
+		"model_remains": [{"model_name": "general", "current_interval_remaining_percent": 75}]
+	}`)))
+	require.NoError(t, validateCNProviderQuotaPayload(PlatformOpenCodeGo, []byte(`{
+		"usage": {"rolling": {"percent": 15, "resetsAt": "2026-12-24T05:00:00Z"}}
 	}`)))
 
 	invalidKimi := []string{
@@ -119,6 +136,8 @@ func TestValidateCNProviderQuotaPayloadRejectsEmptyOrInvalidResponses(t *testing
 		`{"limits": [{"detail": {"limit": "bad", "remaining": 1}}]}`,
 		`{"usage": {"limit": 100, "remaining": "bad"}}`,
 		`{"usage": {"limit": -1, "remaining": 0}}`,
+		`{"usages": []}`,
+		`{"usages": {"limit_5h": {"used_ratio": 1.5}}}`,
 		`{"limits": [`,
 	}
 	for _, body := range invalidKimi {
@@ -133,6 +152,27 @@ func TestValidateCNProviderQuotaPayloadRejectsEmptyOrInvalidResponses(t *testing
 	}
 	for _, body := range invalidZhipu {
 		require.Error(t, validateCNProviderQuotaPayload(PlatformZhipu, []byte(body)), body)
+	}
+
+	invalidMiniMax := []string{
+		`{}`,
+		`{"base_resp": {"status_code": 1004, "status_msg": "bad key"}, "model_remains": [{"model_name": "general", "current_interval_remaining_percent": 50}]}`,
+		`{"model_remains": {}}`,
+		`{"model_remains": [{"model_name": "video", "current_interval_remaining_percent": 50}]}`,
+		`{"model_remains": [{"model_name": "general", "current_interval_status": 1, "current_interval_used_percent": "NaN%"}]}`,
+	}
+	for _, body := range invalidMiniMax {
+		require.Error(t, validateCNProviderQuotaPayload(PlatformMiniMax, []byte(body)), body)
+	}
+
+	invalidOpenCodeGo := []string{
+		`{}`,
+		`{"usage": []}`,
+		`{"usage": {}}`,
+		`{"usage": {"rolling": {"percent": "bad"}}}`,
+	}
+	for _, body := range invalidOpenCodeGo {
+		require.Error(t, validateCNProviderQuotaPayload(PlatformOpenCodeGo, []byte(body)), body)
 	}
 }
 
