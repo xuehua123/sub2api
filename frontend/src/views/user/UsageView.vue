@@ -192,28 +192,14 @@
               <button @click="resetFilters" class="btn btn-secondary">
                 {{ t('common.reset') }}
               </button>
-              <button v-if="activeTab === 'usage'" @click="exportToCSV" :disabled="exporting" class="btn btn-primary">
-                <svg
-                  v-if="exporting"
-                  class="-ml-1 mr-2 h-4 w-4 animate-spin"
-                  fill="none"
-                  viewBox="0 0 24 24"
+              <button v-if="activeTab === 'usage'" @click="openExportDialog" class="btn btn-primary inline-flex items-center gap-1.5">
+                {{ t('usage.exportCenter.button') }}
+                <span
+                  v-if="activeExportTasksCount > 0"
+                  class="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-white/20 px-1.5 text-xs font-semibold"
                 >
-                  <circle
-                    class="opacity-25"
-                    cx="12"
-                    cy="12"
-                    r="10"
-                    stroke="currentColor"
-                    stroke-width="4"
-                  ></circle>
-                  <path
-                    class="opacity-75"
-                    fill="currentColor"
-                    d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                  ></path>
-                </svg>
-                {{ exporting ? t('usage.exporting') : t('usage.exportCsv') }}
+                  {{ activeExportTasksCount }}
+                </span>
               </button>
             </div>
           </div>
@@ -740,6 +726,17 @@
       </div>
     </div>
   </Teleport>
+
+  <UsageExportDialog
+    :show="exportDialogVisible"
+    scope="user"
+    :start-date="startDate"
+    :end-date="endDate"
+    :filters="exportFilterPayload"
+    :filter-labels="exportFilterLabels"
+    @close="exportDialogVisible = false"
+    @active-count-change="activeExportTasksCount = $event"
+  />
 </template>
 
 <script setup lang="ts">
@@ -757,6 +754,7 @@ import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
+import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
 import type { UsageLog, ApiKey, UsageQueryParams, UsageStatsResponse, UserErrorRequest } from '@/types'
 import type { Column } from '@/components/common/types'
 import { formatDateTime, formatReasoningEffort } from '@/utils/format'
@@ -845,7 +843,8 @@ const columns = computed<Column[]>(() => [
 const usageLogs = ref<UsageLog[]>([])
 const apiKeys = ref<ApiKey[]>([])
 const loading = ref(false)
-const exporting = ref(false)
+const exportDialogVisible = ref(false)
+const activeExportTasksCount = ref(0)
 
 const availableGroups = ref<Array<{ id: number; name: string }>>([])
 const availableModels = ref<string[]>([])
@@ -1024,15 +1023,7 @@ const getRequestTypeBadgeClass = (log: UsageLog): string => {
 }
 
 
-const getRequestTypeExportText = (log: UsageLog): string => {
-  const requestType = resolveUsageRequestType(log)
-  if (requestType === 'cyber') return 'Cyber'
-  if (requestType === 'live') return 'Live'
-  if (requestType === 'ws_v2') return 'WS'
-  if (requestType === 'stream') return 'Stream'
-  if (requestType === 'sync') return 'Sync'
-  return 'Unknown'
-}
+
 
 const formatUsageEndpoints = (log: UsageLog): string => {
   const inbound = log.inbound_endpoint?.trim()
@@ -1212,137 +1203,42 @@ const handleIpGeoBatchFailed = () => {
   appStore.showError(t('usage.ipGeo.batchFailed'))
 }
 
-/**
- * Escape CSV value to prevent injection and handle special characters
- */
-const escapeCSVValue = (value: unknown): string => {
-  if (value == null) return ''
-
-  const str = String(value)
-  const escaped = str.replace(/"/g, '""')
-
-  // Prevent formula injection by prefixing dangerous characters with single quote
-  if (/^[=+\-@\t\r]/.test(str)) {
-    return `"\'${escaped}"`
-  }
-
-  // Escape values containing comma, quote, or newline
-  if (/[,"\n\r]/.test(str)) {
-    return `"${escaped}"`
-  }
-
-  return str
+const openExportDialog = () => {
+  exportDialogVisible.value = true
 }
 
-const EXPORT_PAGE_SIZE = 1000
-const EXPORT_RATE_LIMIT_MAX_RETRIES = 3
-const EXPORT_RATE_LIMIT_MAX_WAIT_SECONDS = 60
-
-// 导出逐页请求计入按用户的重查询限流；429 时按 Retry-After 等待后重试同一页。
-const queryExportPage = async (params: UsageQueryParams) => {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await usageAPI.query(params)
-    } catch (error: any) {
-      if (error?.status !== 429 || attempt >= EXPORT_RATE_LIMIT_MAX_RETRIES) throw error
-      const waitSeconds = Math.min(
-        Math.max(error.retry_after_seconds ?? EXPORT_RATE_LIMIT_MAX_WAIT_SECONDS, 1),
-        EXPORT_RATE_LIMIT_MAX_WAIT_SECONDS
-      )
-      appStore.showInfo(t('usage.exportRateLimited', { seconds: waitSeconds }))
-      await new Promise((resolve) => setTimeout(resolve, waitSeconds * 1000))
-    }
+const exportFilterPayload = computed<Record<string, unknown>>(() => {
+  const f: Record<string, unknown> = {}
+  if (filters.value.api_key_id) f.api_key_id = filters.value.api_key_id
+  if (filters.value.group_id) f.group_id = filters.value.group_id
+  if (filters.value.model) f.model = filters.value.model
+  if (filters.value.request_type) {
+    f.request_type = filters.value.request_type
+  } else if (filters.value.stream !== null && filters.value.stream !== undefined) {
+    f.stream = filters.value.stream
   }
-}
-
-const exportToCSV = async () => {
-  if (pagination.total === 0) {
-    appStore.showWarning(t('usage.noDataToExport'))
-    return
+  if (filters.value.native_compaction_v2 === true) f.native_compaction_v2 = true
+  if (filters.value.billing_type !== null && filters.value.billing_type !== undefined) {
+    f.billing_type = filters.value.billing_type
   }
+  if (filters.value.billing_mode) f.billing_mode = filters.value.billing_mode
+  return f
+})
 
-  exporting.value = true
-  appStore.showInfo(t('usage.preparingExport'))
-
-  try {
-    const allLogs: UsageLog[] = []
-    const exportParams = buildUsageQueryParams(1, EXPORT_PAGE_SIZE)
-    const totalPages = Math.ceil(pagination.total / EXPORT_PAGE_SIZE)
-    for (let page = 1; page <= totalPages; page++) {
-      const response = await queryExportPage({ ...exportParams, page })
-      allLogs.push(...response.items)
-    }
-
-    if (allLogs.length === 0) {
-      appStore.showWarning(t('usage.noDataToExport'))
-      return
-    }
-
-    const headers = [
-      'Time',
-      'API Key Name',
-      'Model',
-      'Reasoning Effort',
-      'Inbound Endpoint',
-      'IP Address',
-      'Type',
-      'Billing Mode',
-      'Input Tokens',
-      'Output Tokens',
-      'Cache Read Tokens',
-      'Cache Creation Tokens',
-      'Rate Multiplier',
-      'Billed Cost',
-      'Original Cost',
-      'First Response (ms)',
-      'First Event (ms)',
-      'First Token (ms)',
-      'Duration (ms)'
-    ]
-    const rows = allLogs.map((log) =>
-      [
-        log.created_at,
-        log.api_key?.name || '',
-        log.model,
-        formatReasoningEffort(log.reasoning_effort),
-        log.inbound_endpoint || '',
-        log.ip_address || '',
-        getRequestTypeExportText(log),
-        getBillingModeLabel(getDisplayBillingMode(log), t),
-        log.input_tokens,
-        log.output_tokens,
-        log.cache_read_tokens,
-        log.cache_creation_tokens,
-        log.rate_multiplier,
-        log.actual_cost.toFixed(8),
-        log.total_cost.toFixed(8),
-        log.first_client_flush_ms ?? '',
-        log.first_sse_event_ms ?? '',
-        log.first_token_ms ?? '',
-        log.duration_ms
-      ].map(escapeCSVValue)
-    )
-
-    const csvContent = [
-      headers.map(escapeCSVValue).join(','),
-      ...rows.map((row) => row.join(','))
-    ].join('\n')
-    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `usage_${exportParams.start_date}_to_${exportParams.end_date}.csv`
-    link.click()
-    window.URL.revokeObjectURL(url)
-
-    appStore.showSuccess(t('usage.exportSuccess'))
-  } catch (error) {
-    appStore.showError(t('usage.exportFailed'))
-    console.error('CSV Export failed:', error)
-  } finally {
-    exporting.value = false
+const exportFilterLabels = computed<string[]>(() => {
+  const labels: string[] = []
+  if (filters.value.api_key_id) {
+    const k = apiKeys.value.find((item) => item.id === filters.value.api_key_id)
+    labels.push(`${t('usage.apiKeyFilter')}: ${k?.name || `#${filters.value.api_key_id}`}`)
   }
-}
+  if (filters.value.group_id) {
+    const g = availableGroups.value.find((item) => item.id === filters.value.group_id)
+    labels.push(`${t('usage.exportCenter.dimGroup')}: ${g?.name || `#${filters.value.group_id}`}`)
+  }
+  if (filters.value.model) labels.push(`${t('usage.model')}: ${filters.value.model}`)
+  if (filters.value.billing_mode) labels.push(`${t('usage.exportCenter.dimBillingMode')}: ${filters.value.billing_mode}`)
+  return labels
+})
 
 // Tooltip functions
 const showTooltip = (event: MouseEvent, row: UsageLog) => {

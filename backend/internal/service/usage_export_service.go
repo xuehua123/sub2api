@@ -1,0 +1,1503 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"go.uber.org/zap"
+)
+
+const (
+	usageExportWorkerName  = "usage_export_worker"
+	usageExportCleanupName = "usage_export_file_cleanup"
+)
+
+// UsageExportService 负责使用记录异步导出任务的全生命周期管理：
+//   - 控制面（任务元信息、创建/取消/进度）写入主库
+//   - 数据面（Keyset 游标明细 + 按天切片自适应汇总）读独立只读池（生产指向法国从库）
+//   - 快慢双车道并发隔离（快车道 3 槽 + 慢车道 1 槽）
+//   - 流式写盘 + 超 10 万行自动压缩 / 每 50 万行自动分卷 ZIP + 24 小时自动清盘
+type UsageExportService struct {
+	repo        UsageExportRepository
+	reader      UsageExportReader
+	store       UsageExportFileStore
+	timingWheel *TimingWheelService
+	channelSvc  *ChannelService
+	cfg         *config.Config
+
+	startOnce sync.Once
+	stopOnce  sync.Once
+
+	workerCtx    context.Context
+	workerCancel context.CancelFunc
+	wg           sync.WaitGroup
+
+	fastSem chan struct{}
+	slowSem chan struct{}
+
+	nowFunc func() time.Time
+}
+
+func NewUsageExportService(
+	repo UsageExportRepository,
+	reader UsageExportReader,
+	store UsageExportFileStore,
+	timingWheel *TimingWheelService,
+	channelSvc *ChannelService,
+	cfg *config.Config,
+) *UsageExportService {
+	workerCtx, workerCancel := context.WithCancel(context.Background())
+	svc := &UsageExportService{
+		repo:         repo,
+		reader:       reader,
+		store:        store,
+		timingWheel:  timingWheel,
+		channelSvc:   channelSvc,
+		cfg:          cfg,
+		workerCtx:    workerCtx,
+		workerCancel: workerCancel,
+		nowFunc:      time.Now,
+	}
+	svc.fastSem = make(chan struct{}, svc.fastLaneConcurrency())
+	svc.slowSem = make(chan struct{}, svc.slowLaneConcurrency())
+	return svc
+}
+
+func (s *UsageExportService) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc()
+	}
+	return time.Now()
+}
+
+func (s *UsageExportService) enabled() bool {
+	return s != nil && (s.cfg == nil || s.cfg.UsageExport.Enabled)
+}
+
+func (s *UsageExportService) fastLaneConcurrency() int {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.FastLaneConcurrency > 0 {
+		return s.cfg.UsageExport.FastLaneConcurrency
+	}
+	return 3
+}
+
+func (s *UsageExportService) slowLaneConcurrency() int {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.SlowLaneConcurrency > 0 {
+		return s.cfg.UsageExport.SlowLaneConcurrency
+	}
+	return 1
+}
+
+func (s *UsageExportService) slowLaneRowThreshold() int64 {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.SlowLaneRowThreshold > 0 {
+		return s.cfg.UsageExport.SlowLaneRowThreshold
+	}
+	return 100000
+}
+
+func (s *UsageExportService) autoZipRowThreshold() int64 {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.AutoZipRowThreshold > 0 {
+		return s.cfg.UsageExport.AutoZipRowThreshold
+	}
+	return 100000
+}
+
+func (s *UsageExportService) zipSplitRows() int64 {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.ZipSplitRows > 0 {
+		return s.cfg.UsageExport.ZipSplitRows
+	}
+	return 500000
+}
+
+func (s *UsageExportService) batchSize() int {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.BatchSize > 0 {
+		return s.cfg.UsageExport.BatchSize
+	}
+	return 10000
+}
+
+func (s *UsageExportService) batchSleep() time.Duration {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.BatchSleepMs > 0 {
+		return time.Duration(s.cfg.UsageExport.BatchSleepMs) * time.Millisecond
+	}
+	return 20 * time.Millisecond
+}
+
+func (s *UsageExportService) workerInterval() time.Duration {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.WorkerIntervalSeconds > 0 {
+		return time.Duration(s.cfg.UsageExport.WorkerIntervalSeconds) * time.Second
+	}
+	return 2 * time.Second
+}
+
+func (s *UsageExportService) taskTimeout() time.Duration {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.TaskTimeoutSeconds > 0 {
+		return time.Duration(s.cfg.UsageExport.TaskTimeoutSeconds) * time.Second
+	}
+	return 30 * time.Minute
+}
+
+func (s *UsageExportService) staleRunningSeconds() int64 {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.StaleRunningSeconds > 0 {
+		return s.cfg.UsageExport.StaleRunningSeconds
+	}
+	return 120
+}
+
+func (s *UsageExportService) fileTTL() time.Duration {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.FileTTLHours > 0 {
+		return time.Duration(s.cfg.UsageExport.FileTTLHours) * time.Hour
+	}
+	return 24 * time.Hour
+}
+
+func (s *UsageExportService) maxRangeDays(scope, exportType string) int {
+	if s != nil && s.cfg != nil {
+		if scope == UsageExportScopeAdmin {
+			if exportType == UsageExportTypeSummary && s.cfg.UsageExport.AdminSummaryMaxRangeDays > 0 {
+				return s.cfg.UsageExport.AdminSummaryMaxRangeDays
+			}
+			if s.cfg.UsageExport.AdminDetailMaxRangeDays > 0 {
+				return s.cfg.UsageExport.AdminDetailMaxRangeDays
+			}
+		} else {
+			if exportType == UsageExportTypeSummary && s.cfg.UsageExport.UserSummaryMaxRangeDays > 0 {
+				return s.cfg.UsageExport.UserSummaryMaxRangeDays
+			}
+			if s.cfg.UsageExport.UserDetailMaxRangeDays > 0 {
+				return s.cfg.UsageExport.UserDetailMaxRangeDays
+			}
+		}
+	}
+	if exportType == UsageExportTypeSummary {
+		if scope == UsageExportScopeAdmin {
+			return 180
+		}
+		return 90
+	}
+	return 31
+}
+
+func (s *UsageExportService) maxRows(scope string) int64 {
+	if s != nil && s.cfg != nil {
+		if scope == UsageExportScopeAdmin && s.cfg.UsageExport.AdminMaxRows > 0 {
+			return s.cfg.UsageExport.AdminMaxRows
+		}
+		if scope == UsageExportScopeUser && s.cfg.UsageExport.UserMaxRows > 0 {
+			return s.cfg.UsageExport.UserMaxRows
+		}
+	}
+	return 5000000
+}
+
+func (s *UsageExportService) userHourlyLimit() int {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.UserHourlyLimit > 0 {
+		return s.cfg.UsageExport.UserHourlyLimit
+	}
+	return 6
+}
+
+// DownloadRateLimitBytesPerSec 返回单下载连接的限速（字节/秒；0 表示不限速）。
+func (s *UsageExportService) DownloadRateLimitBytesPerSec() int64 {
+	if s != nil && s.cfg != nil && s.cfg.UsageExport.DownloadRateLimitMBps > 0 {
+		return int64(s.cfg.UsageExport.DownloadRateLimitMBps) * 1024 * 1024
+	}
+	return 10 * 1024 * 1024
+}
+
+func (s *UsageExportService) Start() {
+	if s == nil {
+		return
+	}
+	if !s.enabled() {
+		logger.LegacyPrintf("service.usage_export", "[UsageExport] not started (disabled)")
+		return
+	}
+	if s.repo == nil || s.reader == nil || s.store == nil || s.timingWheel == nil {
+		logger.LegacyPrintf("service.usage_export", "[UsageExport] not started (missing deps)")
+		return
+	}
+	s.startOnce.Do(func() {
+		s.timingWheel.ScheduleRecurring(usageExportWorkerName, s.workerInterval(), s.dispatchAllLanes)
+		s.timingWheel.ScheduleRecurring(usageExportCleanupName, 30*time.Minute, s.cleanupExpiredFiles)
+		logger.LegacyPrintf(
+			"service.usage_export",
+			"[UsageExport] started (fast_slots=%d slow_slots=%d batch=%d split_rows=%d storage=%s)",
+			s.fastLaneConcurrency(), s.slowLaneConcurrency(), s.batchSize(), s.zipSplitRows(), s.store.Driver(),
+		)
+	})
+}
+
+func (s *UsageExportService) Stop() {
+	if s == nil {
+		return
+	}
+	s.stopOnce.Do(func() {
+		if s.workerCancel != nil {
+			s.workerCancel()
+		}
+		if s.timingWheel != nil {
+			s.timingWheel.Cancel(usageExportWorkerName)
+			s.timingWheel.Cancel(usageExportCleanupName)
+		}
+		done := make(chan struct{})
+		go func() {
+			s.wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			logger.L().Warn("usage_export: timed out waiting for workers to drain on shutdown")
+		}
+		if s.reader != nil {
+			_ = s.reader.Close()
+		}
+		logger.LegacyPrintf("service.usage_export", "[UsageExport] stopped")
+	})
+}
+
+// CreateTask 校验参数、检测只读库与磁盘配额、通过 EXPLAIN 做零 I/O 快慢车道分流并创建异步任务。
+func (s *UsageExportService) CreateTask(ctx context.Context, input CreateUsageExportTaskInput) (*UsageExportTask, error) {
+	if !s.enabled() {
+		return nil, ErrUsageExportDisabled
+	}
+	if s.repo == nil || s.reader == nil || s.store == nil {
+		return nil, ErrUsageExportDisabled
+	}
+
+	scope := strings.ToLower(strings.TrimSpace(input.Scope))
+	if scope != UsageExportScopeUser && scope != UsageExportScopeAdmin {
+		return nil, infraerrors.BadRequest("USAGE_EXPORT_INVALID_INPUT", "invalid scope")
+	}
+	exportType := strings.ToLower(strings.TrimSpace(input.ExportType))
+	if exportType != UsageExportTypeSummary && exportType != UsageExportTypeDetail {
+		return nil, infraerrors.BadRequest("USAGE_EXPORT_INVALID_INPUT", "export_type must be summary or detail")
+	}
+	if input.CreatedBy <= 0 {
+		return nil, infraerrors.BadRequest("USAGE_EXPORT_INVALID_INPUT", "created_by is required")
+	}
+	if input.Filters.StartTime.IsZero() || input.Filters.EndTime.IsZero() || !input.Filters.EndTime.After(input.Filters.StartTime) {
+		return nil, infraerrors.BadRequest("USAGE_EXPORT_INVALID_INPUT", "end_time must be after start_time")
+	}
+
+	maxDays := s.maxRangeDays(scope, exportType)
+	maxDur := time.Duration(maxDays)*24*time.Hour + time.Second
+	if input.Filters.EndTime.Sub(input.Filters.StartTime) > maxDur {
+		return nil, infraerrors.BadRequest("USAGE_EXPORT_RANGE_TOO_LARGE", fmt.Sprintf("date range cannot exceed %d days for %s export", maxDays, exportType))
+	}
+
+	tzName := strings.TrimSpace(input.Timezone)
+	if tzName == "" {
+		tzName = timezone.Name()
+	}
+	if _, err := time.LoadLocation(tzName); err != nil {
+		tzName = timezone.Name()
+	}
+
+	var groupBy []string
+	if exportType == UsageExportTypeSummary {
+		normalized, err := NormalizeSummaryGroupBy(scope, input.SummaryGroupBy)
+		if err != nil {
+			return nil, err
+		}
+		groupBy = normalized
+	}
+
+	if scope == UsageExportScopeUser {
+		// 强制锁定本人 user_id，防止越权导出其他用户数据。
+		uid := input.CreatedBy
+		input.Filters.UserID = &uid
+
+		recentCount, err := s.repo.CountRecentTasksByCreator(ctx, input.CreatedBy, scope, s.now().Add(-time.Hour))
+		if err != nil {
+			return nil, err
+		}
+		if int(recentCount) >= s.userHourlyLimit() {
+			return nil, ErrUsageExportRateLimited
+		}
+	}
+
+	if err := s.store.CheckQuota(ctx); err != nil {
+		return nil, err
+	}
+
+	readSource, err := s.reader.ResolveReadSource(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// 锁定导出时间上限，避开毫秒级主从同步边界并防止导出期间新写入引发重复/漏行。
+	now := s.now()
+	snapshotEnd := input.Filters.EndTime
+	safeCutoff := now.Add(-5 * time.Second)
+	if snapshotEnd.After(safeCutoff) {
+		if safeCutoff.After(input.Filters.StartTime) {
+			snapshotEnd = safeCutoff
+		} else {
+			snapshotEnd = now
+		}
+	}
+
+	// 零 I/O 快慢双车道分流：
+	// - 汇总报表默认走快车道（仅超大管理端跨月全站无用户筛选走慢车道）
+	// - 明细导出用只读库 EXPLAIN 规划器估算行数，> 10 万行进慢车道，<= 10 万行走快车道
+	lane := UsageExportLaneFast
+	var estimatedRows int64
+	if exportType == UsageExportTypeDetail {
+		est, estErr := s.reader.EstimateDetailRows(ctx, input.Filters, snapshotEnd)
+		if estErr == nil {
+			estimatedRows = est
+			if est > s.slowLaneRowThreshold() {
+				lane = UsageExportLaneSlow
+			}
+		} else {
+			// EXPLAIN 失败时按时间跨度保守降级：> 7 天进慢车道。
+			if snapshotEnd.Sub(input.Filters.StartTime) > 7*24*time.Hour {
+				lane = UsageExportLaneSlow
+			}
+		}
+	} else if scope == UsageExportScopeAdmin && (input.Filters.UserID == nil || *input.Filters.UserID <= 0) && snapshotEnd.Sub(input.Filters.StartTime) > 31*24*time.Hour {
+		lane = UsageExportLaneSlow
+	}
+
+	task := &UsageExportTask{
+		Scope:          scope,
+		ExportType:     exportType,
+		Lane:           lane,
+		Format:         UsageExportFormatCSV,
+		Status:         UsageExportStatusPending,
+		CreatedBy:      input.CreatedBy,
+		Filters:        input.Filters,
+		SummaryGroupBy: groupBy,
+		Timezone:       tzName,
+		SnapshotEndAt:  snapshotEnd,
+		EstimatedRows:  estimatedRows,
+		StorageDriver:  s.store.Driver(),
+		ReadSource:     readSource,
+	}
+	if err := s.repo.CreateTask(ctx, task); err != nil {
+		return nil, err
+	}
+
+	// 立刻唤醒对应车道，无需等待下一个轮询周期。
+	go s.dispatchLane(task.Lane)
+	return task, nil
+}
+
+func (s *UsageExportService) ListTasks(ctx context.Context, scope string, createdBy *int64, params pagination.PaginationParams) ([]UsageExportTask, *pagination.PaginationResult, error) {
+	if s.repo == nil {
+		return []UsageExportTask{}, &pagination.PaginationResult{
+			Total:    0,
+			Page:     max(params.Page, 1),
+			PageSize: params.Limit(),
+			Pages:    0,
+		}, nil
+	}
+	return s.repo.ListTasks(ctx, scope, createdBy, params)
+}
+
+func (s *UsageExportService) CancelTask(ctx context.Context, taskID int64, scope string, ownerUserID *int64, canceledBy int64) (bool, error) {
+	if s.repo == nil {
+		return false, ErrUsageExportDisabled
+	}
+	return s.repo.CancelTask(ctx, taskID, scope, ownerUserID, canceledBy)
+}
+
+func (s *UsageExportService) PrepareDownload(ctx context.Context, taskID int64, scope string, requesterUserID int64) (*UsageExportDownloadResult, error) {
+	if s.repo == nil || s.store == nil {
+		return nil, ErrUsageExportDisabled
+	}
+	task, err := s.repo.GetTaskByID(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.Scope != scope {
+		return nil, ErrUsageExportNotFound
+	}
+	if scope == UsageExportScopeUser && task.CreatedBy != requesterUserID {
+		return nil, ErrUsageExportNotFound
+	}
+	switch task.Status {
+	case UsageExportStatusExpired:
+		return nil, ErrUsageExportExpired
+	case UsageExportStatusSucceeded:
+	default:
+		return nil, ErrUsageExportNotReady
+	}
+	if task.ExpiresAt != nil && s.now().After(*task.ExpiresAt) {
+		return nil, ErrUsageExportExpired
+	}
+	if task.FileKey == nil || strings.TrimSpace(*task.FileKey) == "" {
+		return nil, ErrUsageExportExpired
+	}
+
+	fileName := "usage_export.csv"
+	if task.FileName != nil && strings.TrimSpace(*task.FileName) != "" {
+		fileName = *task.FileName
+	}
+	contentType := "text/csv; charset=utf-8"
+	if task.Format == UsageExportFormatZIP {
+		contentType = "application/zip"
+	}
+
+	if url, ok, err := s.store.PresignDownloadURL(ctx, *task.FileKey, fileName, 10*time.Minute); err != nil {
+		return nil, err
+	} else if ok {
+		return &UsageExportDownloadResult{
+			Task:        task,
+			RedirectURL: url,
+			SizeBytes:   task.FileSizeBytes,
+			ContentType: contentType,
+			FileName:    fileName,
+		}, nil
+	}
+
+	rc, size, err := s.store.Open(ctx, *task.FileKey)
+	if err != nil {
+		return nil, err
+	}
+	return &UsageExportDownloadResult{
+		Task:        task,
+		Reader:      rc,
+		SizeBytes:   size,
+		ContentType: contentType,
+		FileName:    fileName,
+	}, nil
+}
+
+func (s *UsageExportService) dispatchAllLanes() {
+	s.dispatchLane(UsageExportLaneFast)
+	s.dispatchLane(UsageExportLaneSlow)
+}
+
+func (s *UsageExportService) dispatchLane(lane string) {
+	if s == nil || !s.enabled() {
+		return
+	}
+	if s.workerCtx.Err() != nil {
+		return
+	}
+	sem := s.fastSem
+	if lane == UsageExportLaneSlow {
+		sem = s.slowSem
+	}
+
+	for {
+		select {
+		case <-s.workerCtx.Done():
+			return
+		case sem <- struct{}{}:
+		default:
+			// 该车道槽位已满
+			return
+		}
+
+		claimCtx, cancel := context.WithTimeout(s.workerCtx, 10*time.Second)
+		task, err := s.repo.ClaimNextPendingTask(claimCtx, lane, s.staleRunningSeconds())
+		cancel()
+		if err != nil {
+			<-sem
+			if !errors.Is(err, context.Canceled) {
+				logger.L().Warn("usage_export: claim task failed", zap.String("lane", lane), zap.Error(err))
+			}
+			return
+		}
+		if task == nil {
+			<-sem
+			return
+		}
+
+		s.wg.Add(1)
+		go func(t *UsageExportTask) {
+			defer s.wg.Done()
+			defer func() { <-sem }()
+			s.runTask(t)
+			// 完成一个任务后立刻检查同车道是否还有排队任务
+			s.dispatchLane(t.Lane)
+		}(task)
+	}
+}
+
+func (s *UsageExportService) runTask(task *UsageExportTask) {
+	taskCtx, cancel := context.WithTimeout(s.workerCtx, s.taskTimeout())
+	defer cancel()
+
+	var (
+		exportedRows int64
+		tempPath     string
+		finalFormat  string
+		partCount    int
+		err          error
+	)
+
+	if task.ExportType == UsageExportTypeSummary {
+		exportedRows, tempPath, finalFormat, partCount, err = s.executeSummaryTask(taskCtx, task)
+	} else {
+		exportedRows, tempPath, finalFormat, partCount, err = s.executeDetailTask(taskCtx, task)
+	}
+
+	if err != nil {
+		// 优雅停机导致的取消：将任务放回 pending，由新蓝绿槽无损续跑
+		if s.workerCtx.Err() != nil {
+			requeueCtx, rCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.repo.RequeueRunningTask(requeueCtx, task.ID)
+			rCancel()
+			return
+		}
+		if errors.Is(err, errExportTaskCanceled) {
+			return
+		}
+		failCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.repo.MarkTaskFailed(failCtx, task.ID, exportedRows, err.Error())
+		fCancel()
+		logger.L().Warn("usage_export: task failed",
+			zap.Int64("task_id", task.ID),
+			zap.String("scope", task.Scope),
+			zap.String("type", task.ExportType),
+			zap.Int64("exported_rows", exportedRows),
+			zap.Error(err),
+		)
+		return
+	}
+
+	ext := "csv"
+	contentType := "text/csv; charset=utf-8"
+	if finalFormat == UsageExportFormatZIP {
+		ext = "zip"
+		contentType = "application/zip"
+	}
+	fileStem := buildExportFileStem(task)
+	fileName := fmt.Sprintf("%s.%s", fileStem, ext)
+	fileKey := fmt.Sprintf("%s/u%d/task_%d_%s.%s", task.Scope, task.CreatedBy, task.ID, s.now().UTC().Format("20060102T150405"), ext)
+
+	sizeBytes, saveErr := s.store.SaveFromTempFile(taskCtx, fileKey, tempPath, contentType)
+	if saveErr != nil {
+		if tempPath != "" {
+			_ = os.Remove(tempPath)
+		}
+		failCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = s.repo.MarkTaskFailed(failCtx, task.ID, exportedRows, "save export file: "+saveErr.Error())
+		fCancel()
+		return
+	}
+
+	// 落盘前再检查一次是否刚被用户取消
+	status, stErr := s.repo.GetTaskStatus(taskCtx, task.ID)
+	if stErr == nil && status == UsageExportStatusCanceled {
+		_ = s.store.Delete(context.Background(), fileKey)
+		return
+	}
+
+	expiresAt := s.now().Add(s.fileTTL())
+	markCtx, mCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	err = s.repo.MarkTaskSucceeded(markCtx, task.ID, exportedRows, s.store.Driver(), finalFormat, fileKey, fileName, sizeBytes, partCount, expiresAt)
+	mCancel()
+	if err != nil {
+		logger.L().Warn("usage_export: mark succeeded failed", zap.Int64("task_id", task.ID), zap.Error(err))
+		return
+	}
+
+	logger.L().Info("usage_export: task succeeded",
+		zap.Int64("task_id", task.ID),
+		zap.String("scope", task.Scope),
+		zap.String("type", task.ExportType),
+		zap.String("lane", task.Lane),
+		zap.String("format", finalFormat),
+		zap.Int64("rows", exportedRows),
+		zap.Int64("bytes", sizeBytes),
+		zap.Int("parts", partCount),
+	)
+}
+
+var errExportTaskCanceled = errors.New("usage export task canceled")
+
+func (s *UsageExportService) checkCanceled(ctx context.Context, taskID int64) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	status, err := s.repo.GetTaskStatus(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if status == UsageExportStatusCanceled {
+		return errExportTaskCanceled
+	}
+	return nil
+}
+
+func (s *UsageExportService) sleepPacing(ctx context.Context) error {
+	d := s.batchSleep()
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageExportTask) (int64, string, string, int, error) {
+	isAdmin := task.Scope == UsageExportScopeAdmin
+	loc, err := time.LoadLocation(task.Timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+
+	dicts := &UsageExportDictionaries{
+		Users:    map[int64]UsageExportUserLabel{},
+		APIKeys:  map[int64]string{},
+		Groups:   map[int64]string{},
+		Accounts: map[int64]string{},
+	}
+	if !isAdmin && task.Filters.UserID != nil && *task.Filters.UserID > 0 {
+		loaded, err := s.reader.LoadUserAPIKeysAndGroups(ctx, *task.Filters.UserID)
+		if err != nil {
+			return 0, "", "", 0, err
+		}
+		dicts = loaded
+	}
+
+	headers := userDetailCSVHeaders()
+	if isAdmin {
+		headers = adminDetailCSVHeaders()
+	}
+	writer, err := newStreamingExportWriter(
+		s.store,
+		buildExportFileStem(task),
+		headers,
+		s.autoZipRowThreshold(),
+		s.zipSplitRows(),
+	)
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+
+	var (
+		exportedRows int64
+		cursorTS     *time.Time
+		cursorID     int64
+		batchLimit   = s.batchSize()
+		maxRows      = s.maxRows(task.Scope)
+		exposedCache = map[int64]bool{}
+		totalSpan    = task.SnapshotEndAt.Sub(task.Filters.StartTime).Seconds()
+	)
+
+	for {
+		if err := s.checkCanceled(ctx, task.ID); err != nil {
+			writer.Abort()
+			return exportedRows, "", "", 0, err
+		}
+
+		rows, err := s.fetchDetailBatchWithRetry(ctx, task.ID, exportedRows, task.Filters, task.SnapshotEndAt, cursorTS, cursorID, batchLimit, isAdmin)
+		if err != nil {
+			writer.Abort()
+			return exportedRows, "", "", 0, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+
+		if isAdmin {
+			if err := s.hydrateMissingAdminDicts(ctx, dicts, rows); err != nil {
+				writer.Abort()
+				return exportedRows, "", "", 0, err
+			}
+		} else {
+			s.resolveExposedChannels(ctx, exposedCache, rows)
+		}
+
+		for i := range rows {
+			if exportedRows >= maxRows {
+				writer.Abort()
+				return exportedRows, "", "", 0, fmt.Errorf("%w (limit=%d)", ErrUsageExportMaxRowsExceeded, maxRows)
+			}
+			var cells []string
+			if isAdmin {
+				cells = formatAdminDetailRow(&rows[i], dicts, loc)
+			} else {
+				cells = formatUserDetailRow(&rows[i], dicts, exposedCache, loc)
+			}
+			if err := writer.WriteRow(cells); err != nil {
+				writer.Abort()
+				return exportedRows, "", "", 0, err
+			}
+			exportedRows++
+		}
+
+		last := rows[len(rows)-1]
+		tsCopy := last.CreatedAt
+		cursorTS = &tsCopy
+		cursorID = last.ID
+
+		progress := 1
+		if totalSpan > 0 {
+			covered := task.SnapshotEndAt.Sub(last.CreatedAt).Seconds()
+			progress = int(math.Round(covered / totalSpan * 99))
+			if progress < 1 {
+				progress = 1
+			}
+			if progress > 99 {
+				progress = 99
+			}
+		}
+		_ = s.repo.UpdateTaskProgress(ctx, task.ID, exportedRows, progress)
+
+		if len(rows) < batchLimit {
+			break
+		}
+		if err := s.sleepPacing(ctx); err != nil {
+			writer.Abort()
+			return exportedRows, "", "", 0, err
+		}
+	}
+
+	tempPath, format, partCount, err := writer.Finish()
+	if err != nil {
+		return exportedRows, "", "", 0, err
+	}
+	return exportedRows, tempPath, format, partCount, nil
+}
+
+func (s *UsageExportService) fetchDetailBatchWithRetry(
+	ctx context.Context,
+	taskID int64,
+	exportedRows int64,
+	filters UsageExportFilters,
+	snapshotEnd time.Time,
+	cursorTS *time.Time,
+	cursorID int64,
+	limit int,
+	isAdmin bool,
+) ([]UsageExportDetailRow, error) {
+	backoffs := []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond, 3 * time.Second}
+	for attempt := 0; ; attempt++ {
+		rows, err := s.reader.FetchDetailBatch(ctx, filters, snapshotEnd, cursorTS, cursorID, limit, isAdmin)
+		if err == nil {
+			return rows, nil
+		}
+		retryable := errors.Is(err, ErrUsageExportRecoveryConflict) || errors.Is(err, ErrUsageExportQueryTimeout)
+		if !retryable || attempt >= len(backoffs) {
+			return nil, err
+		}
+		if cancelErr := s.checkCanceled(ctx, taskID); cancelErr != nil {
+			return nil, cancelErr
+		}
+		// 刷新心跳，避免多次重试期间被误判为卡死任务
+		_ = s.repo.UpdateTaskProgress(ctx, taskID, exportedRows, 0)
+		logger.L().Warn("usage_export: retrying detail batch after standby conflict/timeout",
+			zap.Int64("task_id", taskID),
+			zap.Int("attempt", attempt+1),
+			zap.Error(err),
+		)
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+type summaryAggKey struct {
+	day           string
+	userID        int64
+	apiKeyID      int64
+	groupID       int64
+	accountID     int64
+	entitlementID int64
+	model         string
+	billingMode   string
+}
+
+func (s *UsageExportService) executeSummaryTask(ctx context.Context, task *UsageExportTask) (int64, string, string, int, error) {
+	isAdmin := task.Scope == UsageExportScopeAdmin
+	loc, err := time.LoadLocation(task.Timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+
+	slices := buildDailySlices(task.Filters.StartTime, task.SnapshotEndAt, loc)
+	agg := make(map[summaryAggKey]*UsageExportSummaryRow)
+
+	for idx, sl := range slices {
+		if err := s.checkCanceled(ctx, task.ID); err != nil {
+			return 0, "", "", 0, err
+		}
+		baseProgress := int(math.Round(float64(idx) / float64(max(len(slices), 1)) * 95))
+		sliceRows, err := s.fetchSummarySliceAdaptive(ctx, task, sl.start, sl.end, 0, isAdmin, int64(len(agg)), baseProgress)
+		if err != nil {
+			return 0, "", "", 0, err
+		}
+		for i := range sliceRows {
+			r := sliceRows[i]
+			key := summaryAggKey{
+				day:           r.Day,
+				userID:        r.UserID,
+				apiKeyID:      r.APIKeyID,
+				groupID:       r.GroupID,
+				accountID:     r.AccountID,
+				entitlementID: r.EntitlementID,
+				model:         r.Model,
+				billingMode:   r.BillingMode,
+			}
+			if existing, ok := agg[key]; ok {
+				existing.Requests += r.Requests
+				existing.InputTokens += r.InputTokens
+				existing.OutputTokens += r.OutputTokens
+				existing.CacheReadTokens += r.CacheReadTokens
+				existing.CacheCreationTokens += r.CacheCreationTokens
+				existing.OriginalCost += r.OriginalCost
+				existing.BilledCost += r.BilledCost
+				existing.AccountBilledCost += r.AccountBilledCost
+			} else {
+				cp := r
+				agg[key] = &cp
+			}
+		}
+
+		progress := int(math.Round(float64(idx+1) / float64(max(len(slices), 1)) * 95))
+		if progress < 1 {
+			progress = 1
+		}
+		if progress > 95 {
+			progress = 95
+		}
+		_ = s.repo.UpdateTaskProgress(ctx, task.ID, int64(len(agg)), progress)
+
+		if idx+1 < len(slices) {
+			if err := s.sleepPacing(ctx); err != nil {
+				return 0, "", "", 0, err
+			}
+		}
+	}
+
+	merged := make([]UsageExportSummaryRow, 0, len(agg))
+	userIDSet := map[int64]struct{}{}
+	keyIDSet := map[int64]struct{}{}
+	groupIDSet := map[int64]struct{}{}
+	accountIDSet := map[int64]struct{}{}
+	for _, r := range agg {
+		merged = append(merged, *r)
+		if r.UserID > 0 {
+			userIDSet[r.UserID] = struct{}{}
+		}
+		if r.APIKeyID > 0 {
+			keyIDSet[r.APIKeyID] = struct{}{}
+		}
+		if r.GroupID > 0 {
+			groupIDSet[r.GroupID] = struct{}{}
+		}
+		if r.AccountID > 0 {
+			accountIDSet[r.AccountID] = struct{}{}
+		}
+	}
+
+	sort.Slice(merged, func(i, j int) bool {
+		if merged[i].Day != merged[j].Day {
+			return merged[i].Day > merged[j].Day
+		}
+		if merged[i].BilledCost != merged[j].BilledCost {
+			return merged[i].BilledCost > merged[j].BilledCost
+		}
+		if merged[i].Model != merged[j].Model {
+			return merged[i].Model < merged[j].Model
+		}
+		return merged[i].APIKeyID < merged[j].APIKeyID
+	})
+
+	dicts, err := s.reader.LoadMissingDictionaries(
+		ctx,
+		int64SetKeys(userIDSet),
+		int64SetKeys(keyIDSet),
+		int64SetKeys(groupIDSet),
+		int64SetKeys(accountIDSet),
+	)
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+
+	headers := summaryCSVHeaders(task.SummaryGroupBy, isAdmin)
+	// 汇总报表通常几十到几千行，不自动打 zip，直接输出单个 UTF-8 BOM CSV。
+	writer, err := newStreamingExportWriter(s.store, buildExportFileStem(task), headers, 0, s.zipSplitRows())
+	if err != nil {
+		return 0, "", "", 0, err
+	}
+
+	for i := range merged {
+		cells := formatSummaryRow(&merged[i], task.SummaryGroupBy, dicts, isAdmin)
+		if err := writer.WriteRow(cells); err != nil {
+			writer.Abort()
+			return int64(i), "", "", 0, err
+		}
+	}
+
+	tempPath, format, partCount, err := writer.Finish()
+	if err != nil {
+		return int64(len(merged)), "", "", 0, err
+	}
+	return int64(len(merged)), tempPath, format, partCount, nil
+}
+
+// fetchSummarySliceAdaptive 在法国从库触发 conflict with recovery（40001）或超时（57014）时，
+// 自动把单天切片二分拆细（24h -> 12h -> 6h -> 3h -> 1.5h -> 45m -> 22m），彻底杜绝超级大户汇总失败。
+func (s *UsageExportService) fetchSummarySliceAdaptive(
+	ctx context.Context,
+	task *UsageExportTask,
+	sliceStart, sliceEnd time.Time,
+	depth int,
+	isAdmin bool,
+	currentRows int64,
+	heartbeatPct int,
+) ([]UsageExportSummaryRow, error) {
+	if err := s.checkCanceled(ctx, task.ID); err != nil {
+		return nil, err
+	}
+	rows, err := s.reader.FetchSummarySlice(ctx, task.Filters, task.SummaryGroupBy, sliceStart, sliceEnd, task.Timezone, isAdmin)
+	if err == nil {
+		return rows, nil
+	}
+	isSplitRetryable := errors.Is(err, ErrUsageExportRecoveryConflict) || errors.Is(err, ErrUsageExportQueryTimeout)
+	if !isSplitRetryable {
+		return nil, err
+	}
+	// 发生从库冲突/超时拆分时立刻刷新心跳，防止递归细拆总耗时超过 stale_running_seconds 被误抢占
+	_ = s.repo.UpdateTaskProgress(ctx, task.ID, currentRows, max(heartbeatPct, 1))
+	dur := sliceEnd.Sub(sliceStart)
+	if dur > 15*time.Minute && depth < 6 {
+		mid := sliceStart.Add(dur / 2)
+		logger.L().Info("usage_export: splitting summary slice after standby conflict/timeout",
+			zap.Int64("task_id", task.ID),
+			zap.Int("depth", depth),
+			zap.Duration("slice_duration", dur),
+			zap.Error(err),
+		)
+		left, err := s.fetchSummarySliceAdaptive(ctx, task, sliceStart, mid, depth+1, isAdmin, currentRows, heartbeatPct)
+		if err != nil {
+			return nil, err
+		}
+		right, err := s.fetchSummarySliceAdaptive(ctx, task, mid, sliceEnd, depth+1, isAdmin, currentRows+int64(len(left)), heartbeatPct)
+		if err != nil {
+			return nil, err
+		}
+		return append(left, right...), nil
+	}
+	// 最小切片粒度仍冲突时退避重试 2 次
+	for attempt := 1; attempt <= 2; attempt++ {
+		if cancelErr := s.checkCanceled(ctx, task.ID); cancelErr != nil {
+			return nil, cancelErr
+		}
+		_ = s.repo.UpdateTaskProgress(ctx, task.ID, currentRows, max(heartbeatPct, 1))
+		timer := time.NewTimer(time.Duration(attempt) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		rows, err = s.reader.FetchSummarySlice(ctx, task.Filters, task.SummaryGroupBy, sliceStart, sliceEnd, task.Timezone, isAdmin)
+		if err == nil {
+			return rows, nil
+		}
+	}
+	return nil, err
+}
+
+type timeSlice struct {
+	start time.Time
+	end   time.Time
+}
+
+func buildDailySlices(start, end time.Time, loc *time.Location) []timeSlice {
+	if !end.After(start) {
+		return nil
+	}
+	slices := make([]timeSlice, 0, int(end.Sub(start)/(24*time.Hour))+2)
+	cur := start
+	for cur.Before(end) {
+		curLocal := cur.In(loc)
+		nextDay := time.Date(curLocal.Year(), curLocal.Month(), curLocal.Day()+1, 0, 0, 0, 0, loc)
+		if !nextDay.After(cur) {
+			nextDay = cur.Add(24 * time.Hour)
+		}
+		if nextDay.After(end) {
+			nextDay = end
+		}
+		slices = append(slices, timeSlice{start: cur, end: nextDay})
+		cur = nextDay
+	}
+	return slices
+}
+
+func (s *UsageExportService) hydrateMissingAdminDicts(ctx context.Context, dicts *UsageExportDictionaries, rows []UsageExportDetailRow) error {
+	missingUsers := map[int64]struct{}{}
+	missingKeys := map[int64]struct{}{}
+	missingGroups := map[int64]struct{}{}
+	missingAccounts := map[int64]struct{}{}
+	for i := range rows {
+		r := &rows[i]
+		if r.UserID > 0 {
+			if _, ok := dicts.Users[r.UserID]; !ok {
+				missingUsers[r.UserID] = struct{}{}
+			}
+		}
+		if r.APIKeyID > 0 {
+			if _, ok := dicts.APIKeys[r.APIKeyID]; !ok {
+				missingKeys[r.APIKeyID] = struct{}{}
+			}
+		}
+		if r.GroupID != nil && *r.GroupID > 0 {
+			if _, ok := dicts.Groups[*r.GroupID]; !ok {
+				missingGroups[*r.GroupID] = struct{}{}
+			}
+		}
+		if r.AccountID > 0 {
+			if _, ok := dicts.Accounts[r.AccountID]; !ok {
+				missingAccounts[r.AccountID] = struct{}{}
+			}
+		}
+	}
+	if len(missingUsers) == 0 && len(missingKeys) == 0 && len(missingGroups) == 0 && len(missingAccounts) == 0 {
+		return nil
+	}
+	loaded, err := s.reader.LoadMissingDictionaries(
+		ctx,
+		int64SetKeys(missingUsers),
+		int64SetKeys(missingKeys),
+		int64SetKeys(missingGroups),
+		int64SetKeys(missingAccounts),
+	)
+	if err != nil {
+		return err
+	}
+	for id, v := range loaded.Users {
+		dicts.Users[id] = v
+	}
+	for id, v := range loaded.APIKeys {
+		dicts.APIKeys[id] = v
+	}
+	for id, v := range loaded.Groups {
+		dicts.Groups[id] = v
+	}
+	for id, v := range loaded.Accounts {
+		dicts.Accounts[id] = v
+	}
+	return nil
+}
+
+func (s *UsageExportService) resolveExposedChannels(ctx context.Context, cache map[int64]bool, rows []UsageExportDetailRow) {
+	if s.channelSvc == nil {
+		return
+	}
+	missing := make([]int64, 0)
+	seen := make(map[int64]struct{})
+	for i := range rows {
+		if rows[i].ChannelID == nil || *rows[i].ChannelID <= 0 {
+			continue
+		}
+		id := *rows[i].ChannelID
+		if _, cached := cache[id]; cached {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return
+	}
+	exposed := s.channelSvc.ResponseModelExposedChannels(ctx, missing)
+	for _, id := range missing {
+		cache[id] = exposed[id]
+	}
+}
+
+func (s *UsageExportService) cleanupExpiredFiles() {
+	if s == nil || s.repo == nil || s.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.workerCtx, 2*time.Minute)
+	defer cancel()
+
+	tasks, err := s.repo.ListExpiredSucceededTasks(ctx, s.now(), 100)
+	if err != nil {
+		logger.L().Warn("usage_export: list expired tasks failed", zap.Error(err))
+		return
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		if t.FileKey != nil && strings.TrimSpace(*t.FileKey) != "" {
+			if delErr := s.store.Delete(ctx, *t.FileKey); delErr != nil {
+				logger.L().Warn("usage_export: delete expired file failed", zap.Int64("task_id", t.ID), zap.Error(delErr))
+			}
+		}
+		if markErr := s.repo.MarkTaskExpired(ctx, t.ID); markErr != nil {
+			logger.L().Warn("usage_export: mark task expired failed", zap.Int64("task_id", t.ID), zap.Error(markErr))
+		}
+	}
+}
+
+func buildExportFileStem(task *UsageExportTask) string {
+	loc, err := time.LoadLocation(task.Timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+	startStr := task.Filters.StartTime.In(loc).Format("2006-01-02")
+	endDisplay := task.Filters.EndTime.Add(-time.Second).In(loc).Format("2006-01-02")
+	return fmt.Sprintf("usage_%s_%s_to_%s", task.ExportType, startStr, endDisplay)
+}
+
+func int64SetKeys(m map[int64]struct{}) []int64 {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]int64, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func userDetailCSVHeaders() []string {
+	return []string{
+		"Time",
+		"API Key Name",
+		"Group",
+		"Model",
+		"Reasoning Effort",
+		"Inbound Endpoint",
+		"IP Address",
+		"Type",
+		"Billing Mode",
+		"Input Tokens",
+		"Output Tokens",
+		"Cache Read Tokens",
+		"Cache Creation Tokens",
+		"Rate Multiplier",
+		"Billed Cost",
+		"Original Cost",
+		"First Response (ms)",
+		"First Event (ms)",
+		"First Token (ms)",
+		"Duration (ms)",
+	}
+}
+
+func adminDetailCSVHeaders() []string {
+	return []string{
+		"Time",
+		"User Email",
+		"Username",
+		"API Key",
+		"Account",
+		"Requested Model",
+		"Sent Upstream Model",
+		"Upstream Response Model",
+		"Upstream Model Mismatch",
+		"Requested Reasoning Effort",
+		"Reasoning Effort",
+		"Group",
+		"Entitlement ID",
+		"Billing Source",
+		"Inbound Endpoint",
+		"Upstream Endpoint",
+		"Type",
+		"Input Tokens",
+		"Output Tokens",
+		"Cache Read Tokens",
+		"Cache Creation Tokens",
+		"Input Cost",
+		"Output Cost",
+		"Image Input Cost",
+		"Image Output Cost",
+		"Cache Read Cost",
+		"Cache Creation Cost",
+		"Rate Multiplier",
+		"Account Multiplier",
+		"Original Cost",
+		"User Billed Cost",
+		"Account Billed Cost",
+		"First Response (ms)",
+		"Upstream First Event (ms)",
+		"First Token (ms)",
+		"Duration (ms)",
+		"Request ID",
+		"User Agent",
+		"IP Address",
+	}
+}
+
+func summaryCSVHeaders(groupBy []string, isAdmin bool) []string {
+	headers := make([]string, 0, len(groupBy)+10)
+	for _, dim := range groupBy {
+		switch dim {
+		case UsageExportDimDay:
+			headers = append(headers, "Date")
+		case UsageExportDimUser:
+			headers = append(headers, "User Email", "Username")
+		case UsageExportDimAPIKey:
+			headers = append(headers, "API Key")
+		case UsageExportDimGroup:
+			headers = append(headers, "Group")
+		case UsageExportDimAccount:
+			headers = append(headers, "Account")
+		case UsageExportDimEntitlement:
+			headers = append(headers, "Entitlement ID")
+		case UsageExportDimModel:
+			headers = append(headers, "Model")
+		case UsageExportDimBillingMode:
+			headers = append(headers, "Billing Mode")
+		}
+	}
+	headers = append(headers,
+		"Requests",
+		"Input Tokens",
+		"Output Tokens",
+		"Cache Read Tokens",
+		"Cache Creation Tokens",
+		"Total Tokens",
+		"Original Cost (USD)",
+		"Billed Cost (USD)",
+	)
+	if isAdmin {
+		headers = append(headers, "Account Billed Cost (USD)")
+	}
+	return headers
+}
+
+func formatUserDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionaries, exposed map[int64]bool, loc *time.Location) []string {
+	displayModel := strings.TrimSpace(r.RequestedModel)
+	if displayModel == "" {
+		displayModel = r.Model
+	}
+	if r.ChannelID != nil && exposed[*r.ChannelID] && strings.TrimSpace(r.UpstreamResponseModel) != "" {
+		displayModel = r.UpstreamResponseModel
+	}
+	groupName := ""
+	if r.GroupID != nil {
+		groupName = dicts.Groups[*r.GroupID]
+	}
+	return []string{
+		r.CreatedAt.In(loc).Format("2006-01-02 15:04:05"),
+		dicts.APIKeys[r.APIKeyID],
+		groupName,
+		displayModel,
+		r.ReasoningEffort,
+		r.InboundEndpoint,
+		r.IPAddress,
+		exportRequestTypeLabel(r.RequestType, r.Stream, r.OpenAIWSMode),
+		exportBillingModeLabel(r.BillingMode, r.ImageCount),
+		strconv.FormatInt(r.InputTokens, 10),
+		strconv.FormatInt(r.OutputTokens, 10),
+		strconv.FormatInt(r.CacheReadTokens, 10),
+		strconv.FormatInt(r.CacheCreationTokens, 10),
+		strconv.FormatFloat(r.RateMultiplier, 'f', -1, 64),
+		strconv.FormatFloat(r.ActualCost, 'f', 8, 64),
+		strconv.FormatFloat(r.TotalCost, 'f', 8, 64),
+		optIntString(r.FirstClientFlushMs),
+		optIntString(r.FirstSSEEventMs),
+		optIntString(r.FirstTokenMs),
+		strconv.Itoa(r.DurationMs),
+	}
+}
+
+func formatAdminDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionaries, loc *time.Location) []string {
+	userLabel := dicts.Users[r.UserID]
+	groupName := ""
+	if r.GroupID != nil {
+		groupName = dicts.Groups[*r.GroupID]
+	}
+	entitlementStr := ""
+	if r.EntitlementID != nil && *r.EntitlementID > 0 {
+		entitlementStr = strconv.FormatInt(*r.EntitlementID, 10)
+	}
+	reqModel := strings.TrimSpace(r.RequestedModel)
+	if reqModel == "" {
+		reqModel = r.Model
+	}
+	upModel := strings.TrimSpace(r.UpstreamModel)
+	if upModel == "" {
+		upModel = r.Model
+	}
+	mismatchStr := ""
+	if r.UpstreamModelMismatch != nil {
+		if *r.UpstreamModelMismatch {
+			mismatchStr = "yes"
+		} else {
+			mismatchStr = "no"
+		}
+	}
+	reqEffort := r.RequestedReasoning
+	if reqEffort == "" {
+		reqEffort = r.ReasoningEffort
+	}
+	accMult := 1.0
+	if r.AccountRateMultiplier != nil {
+		accMult = *r.AccountRateMultiplier
+	}
+	baseStatsCost := r.TotalCost
+	if r.AccountStatsCost != nil {
+		baseStatsCost = *r.AccountStatsCost
+	}
+	accountBilled := baseStatsCost * accMult
+
+	return []string{
+		r.CreatedAt.In(loc).Format("2006-01-02 15:04:05"),
+		userLabel.Email,
+		userLabel.Username,
+		dicts.APIKeys[r.APIKeyID],
+		dicts.Accounts[r.AccountID],
+		reqModel,
+		upModel,
+		r.UpstreamResponseModel,
+		mismatchStr,
+		reqEffort,
+		r.ReasoningEffort,
+		groupName,
+		entitlementStr,
+		r.BillingSource,
+		r.InboundEndpoint,
+		r.UpstreamEndpoint,
+		exportRequestTypeLabel(r.RequestType, r.Stream, r.OpenAIWSMode),
+		strconv.FormatInt(r.InputTokens, 10),
+		strconv.FormatInt(r.OutputTokens, 10),
+		strconv.FormatInt(r.CacheReadTokens, 10),
+		strconv.FormatInt(r.CacheCreationTokens, 10),
+		strconv.FormatFloat(r.InputCost, 'f', 6, 64),
+		strconv.FormatFloat(r.OutputCost, 'f', 6, 64),
+		strconv.FormatFloat(r.ImageInputCost, 'f', 6, 64),
+		strconv.FormatFloat(r.ImageOutputCost, 'f', 6, 64),
+		strconv.FormatFloat(r.CacheReadCost, 'f', 6, 64),
+		strconv.FormatFloat(r.CacheCreationCost, 'f', 6, 64),
+		strconv.FormatFloat(r.RateMultiplier, 'f', 4, 64),
+		strconv.FormatFloat(accMult, 'f', 4, 64),
+		strconv.FormatFloat(r.TotalCost, 'f', 6, 64),
+		strconv.FormatFloat(r.ActualCost, 'f', 6, 64),
+		strconv.FormatFloat(accountBilled, 'f', 6, 64),
+		optIntString(r.FirstClientFlushMs),
+		optIntString(r.FirstSSEEventMs),
+		optIntString(r.FirstTokenMs),
+		strconv.Itoa(r.DurationMs),
+		r.RequestID,
+		r.UserAgent,
+		r.IPAddress,
+	}
+}
+
+func formatSummaryRow(r *UsageExportSummaryRow, groupBy []string, dicts *UsageExportDictionaries, isAdmin bool) []string {
+	cells := make([]string, 0, len(groupBy)+10)
+	for _, dim := range groupBy {
+		switch dim {
+		case UsageExportDimDay:
+			cells = append(cells, r.Day)
+		case UsageExportDimUser:
+			ul := dicts.Users[r.UserID]
+			cells = append(cells, ul.Email, ul.Username)
+		case UsageExportDimAPIKey:
+			name := dicts.APIKeys[r.APIKeyID]
+			if name == "" && r.APIKeyID > 0 {
+				name = fmt.Sprintf("#%d", r.APIKeyID)
+			}
+			cells = append(cells, name)
+		case UsageExportDimGroup:
+			name := dicts.Groups[r.GroupID]
+			if name == "" && r.GroupID > 0 {
+				name = fmt.Sprintf("#%d", r.GroupID)
+			}
+			cells = append(cells, name)
+		case UsageExportDimAccount:
+			name := dicts.Accounts[r.AccountID]
+			if name == "" && r.AccountID > 0 {
+				name = fmt.Sprintf("#%d", r.AccountID)
+			}
+			cells = append(cells, name)
+		case UsageExportDimEntitlement:
+			if r.EntitlementID > 0 {
+				cells = append(cells, strconv.FormatInt(r.EntitlementID, 10))
+			} else {
+				cells = append(cells, "")
+			}
+		case UsageExportDimModel:
+			cells = append(cells, r.Model)
+		case UsageExportDimBillingMode:
+			cells = append(cells, r.BillingMode)
+		}
+	}
+	totalTokens := r.InputTokens + r.OutputTokens + r.CacheReadTokens + r.CacheCreationTokens
+	cells = append(cells,
+		strconv.FormatInt(r.Requests, 10),
+		strconv.FormatInt(r.InputTokens, 10),
+		strconv.FormatInt(r.OutputTokens, 10),
+		strconv.FormatInt(r.CacheReadTokens, 10),
+		strconv.FormatInt(r.CacheCreationTokens, 10),
+		strconv.FormatInt(totalTokens, 10),
+		strconv.FormatFloat(r.OriginalCost, 'f', 6, 64),
+		strconv.FormatFloat(r.BilledCost, 'f', 6, 64),
+	)
+	if isAdmin {
+		cells = append(cells, strconv.FormatFloat(r.AccountBilledCost, 'f', 6, 64))
+	}
+	return cells
+}
+
+func exportRequestTypeLabel(reqType *int16, stream bool, wsMode bool) string {
+	if reqType != nil {
+		switch RequestTypeFromInt16(*reqType) {
+		case RequestTypeSync:
+			return "Sync"
+		case RequestTypeStream:
+			return "Stream"
+		case RequestTypeWSV2:
+			return "WS"
+		case RequestTypeLive:
+			return "Live"
+		case RequestTypeCyberBlocked:
+			return "Cyber"
+		}
+	}
+	if wsMode {
+		return "WS"
+	}
+	if stream {
+		return "Stream"
+	}
+	return "Sync"
+}
+
+func exportBillingModeLabel(mode string, imageCount int) string {
+	m := strings.TrimSpace(mode)
+	if m != "" {
+		return m
+	}
+	if imageCount > 0 {
+		return string(BillingModeImage)
+	}
+	return string(BillingModeToken)
+}
+
+func optIntString(v *int) string {
+	if v == nil {
+		return ""
+	}
+	return strconv.Itoa(*v)
+}

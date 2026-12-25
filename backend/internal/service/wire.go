@@ -399,6 +399,20 @@ func ProvideUsageCleanupService(repo UsageCleanupRepository, timingWheel *Timing
 	return svc
 }
 
+// ProvideUsageExportService 创建并启动使用记录异步导出服务（快慢双车道 + 独立只读从库池）
+func ProvideUsageExportService(
+	repo UsageExportRepository,
+	reader UsageExportReader,
+	store UsageExportFileStore,
+	timingWheel *TimingWheelService,
+	channelSvc *ChannelService,
+	cfg *config.Config,
+) *UsageExportService {
+	svc := NewUsageExportService(repo, reader, store, timingWheel, channelSvc, cfg)
+	svc.Start()
+	return svc
+}
+
 // ProvideAccountExpiryService creates and starts AccountExpiryService.
 func ProvideAccountExpiryService(accountRepo AccountRepository) *AccountExpiryService {
 	svc := NewAccountExpiryService(accountRepo, time.Minute)
@@ -1031,6 +1045,7 @@ var ProviderSet = wire.NewSet(
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,
 	ProvideUsageCleanupService,
+	ProvideUsageExportService,
 	ProvideDeferredService,
 	NewAntigravityQuotaFetcher,
 	NewGrokQuotaFetcher,
