@@ -182,6 +182,28 @@ func TestSettingService_GetPublicSettings_ExposesAllowUserViewErrorRequests(t *t
 	require.True(t, settings.AllowUserViewErrorRequests)
 }
 
+func TestSettingService_UsageExportUserEnabled_DefaultFalseAndToggleable(t *testing.T) {
+	repo := &settingPublicRepoStub{values: map[string]string{}}
+	svc := NewSettingService(repo, &config.Config{})
+
+	require.False(t, svc.IsUsageExportUserEnabled(context.Background()))
+	pub, err := svc.GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.False(t, pub.UsageExportUserEnabled)
+
+	repo.values[SettingKeyUsageExportUserEnabled] = "true"
+	require.True(t, svc.IsUsageExportUserEnabled(context.Background()))
+	pub, err = svc.GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.True(t, pub.UsageExportUserEnabled)
+
+	injected, err := svc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	payload, ok := injected.(*PublicSettingsInjectionPayload)
+	require.True(t, ok)
+	require.True(t, payload.UsageExportUserEnabled)
+}
+
 func TestSettingService_GetPublicSettings_ExposesWeChatOAuthModeCapabilities(t *testing.T) {
 	svc := NewSettingService(&settingPublicRepoStub{
 		values: map[string]string{

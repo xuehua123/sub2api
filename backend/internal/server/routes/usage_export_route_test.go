@@ -27,7 +27,7 @@ func TestUsageExportRoutesRegistrationAndRateLimiterPlacement(t *testing.T) {
 		AvailableChannel: &handler.AvailableChannelHandler{},
 		ModelPrice:       &handler.ModelPriceHandler{},
 		Usage:            &handler.UsageHandler{},
-		UsageExport:      handler.NewUsageExportHandler(nil, nil),
+		UsageExport:      handler.NewUsageExportHandler(nil, nil, nil),
 		Announcement:     &handler.AnnouncementHandler{},
 		Redeem:           &handler.RedeemHandler{},
 		Subscription:     &handler.SubscriptionHandler{},

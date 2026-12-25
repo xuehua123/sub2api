@@ -388,13 +388,22 @@ describe('user UsageView tooltip', () => {
     setupState.filters.model = 'gpt-6.3-astra'
     expect(setupState.exportDialogVisible).toBe(false)
 
-    await wrapper.findAll('button').find((button) => button.text().includes('Export Data'))!.trigger('click')
-    expect(setupState.exportDialogVisible).toBe(true)
-    expect(setupState.exportFilterPayload).toMatchObject({
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true, usage_export_user_enabled: true }
+    const enabledWrapper = mountUsageView()
+    await flushPromises()
+    const enabledState = (enabledWrapper.vm as any).$?.setupState
+    enabledState.filters.native_compaction_v2 = true
+    enabledState.filters.model = 'gpt-6.3-astra'
+
+    await enabledWrapper.find('[data-test="user-export-usage-btn"]').trigger('click')
+    expect(enabledState.exportDialogVisible).toBe(true)
+    expect(enabledState.exportFilterPayload).toMatchObject({
       native_compaction_v2: true,
       model: 'gpt-6.3-astra',
     })
     expect(setupState.columns.some((column: { key: string }) => column.key === 'ip_address')).toBe(true)
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
+    enabledWrapper.unmount()
   })
 
   it('propagates and resets the native compaction filter for logs and stats', async () => {
@@ -455,6 +464,7 @@ describe('user UsageView tooltip', () => {
   })
 
   it('propagates selected date range into async export dialog without triggering browser page-loop queries', async () => {
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true, usage_export_user_enabled: true }
     query.mockResolvedValue({ items: [usageLog], total: 2001, pages: 3 })
     const wrapper = mountUsageView()
     await flushPromises()
@@ -464,12 +474,13 @@ describe('user UsageView tooltip', () => {
     await flushPromises()
 
     query.mockClear()
-    await wrapper.findAll('button').find((button) => button.text().includes('Export Data'))!.trigger('click')
+    await wrapper.find('[data-test="user-export-usage-btn"]').trigger('click')
     await flushPromises()
 
     // 点击导出按钮只打开异步导出中心弹窗，绝不发前端死循环重查询
     expect(query).not.toHaveBeenCalled()
     expect((wrapper.vm as any).exportDialogVisible).toBe(true)
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
     wrapper.unmount()
   })
 
@@ -862,14 +873,26 @@ describe('UsageView API key pagination', () => {
     expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
   })
 
-  it('forwards active filters to UsageExportDialog without calling legacy page-loop export', async () => {
+  it('hides the export button by default until admin enables usage_export_user_enabled, then opens UsageExportDialog with active filters', async () => {
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
+    const hiddenWrapper = mountUsageView()
+    await flushPromises()
+    expect(hiddenWrapper.find('[data-test="user-export-usage-btn"]').exists()).toBe(false)
+    hiddenWrapper.unmount()
+
+    appStoreState.cachedPublicSettings = {
+      allow_user_view_error_requests: true,
+      usage_export_user_enabled: true,
+    }
     const wrapper = mountUsageView()
     await flushPromises()
     ;(wrapper.vm as any).filters.native_compaction_v2 = true
     ;(wrapper.vm as any).filters.billing_mode = 'image'
     query.mockClear()
 
-    await wrapper.findAll('button').find((button) => button.text().includes('Export Data'))!.trigger('click')
+    const exportBtn = wrapper.find('[data-test="user-export-usage-btn"]')
+    expect(exportBtn.exists()).toBe(true)
+    await exportBtn.trigger('click')
     await flushPromises()
 
     expect((wrapper.vm as any).exportDialogVisible).toBe(true)
@@ -878,6 +901,7 @@ describe('UsageView API key pagination', () => {
       billing_mode: 'image',
     })
     expect(query).not.toHaveBeenCalled()
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
     wrapper.unmount()
   })
 })

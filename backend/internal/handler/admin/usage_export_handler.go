@@ -257,6 +257,7 @@ func (h *UsageExportHandler) Download(c *gin.Context) {
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeName))
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("X-Accel-Buffering", "no")
 	if res.SizeBytes > 0 {
 		c.Header("Content-Length", strconv.FormatInt(res.SizeBytes, 10))
 	}

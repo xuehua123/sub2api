@@ -98,12 +98,15 @@ func (r *usageExportReader) Close() error {
 	return r.pool.replicaDB.Close()
 }
 
-func (r *usageExportReader) pickDB(ctx context.Context) (*sql.DB, string, error) {
+func (r *usageExportReader) pickDB(ctx context.Context, verifyPing bool) (*sql.DB, string, error) {
 	if r == nil || r.pool == nil {
 		return nil, "", service.ErrUsageExportReadDBUnavailable
 	}
 	if r.pool.replicaConfigured {
 		if r.pool.replicaDB != nil {
+			if !verifyPing {
+				return r.pool.replicaDB, service.UsageExportReadSourceReplica, nil
+			}
 			pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 			err := r.pool.replicaDB.PingContext(pingCtx)
 			cancel()
@@ -123,7 +126,7 @@ func (r *usageExportReader) pickDB(ctx context.Context) (*sql.DB, string, error)
 }
 
 func (r *usageExportReader) ResolveReadSource(ctx context.Context) (string, error) {
-	_, source, err := r.pickDB(ctx)
+	_, source, err := r.pickDB(ctx, true)
 	return source, err
 }
 
@@ -200,7 +203,7 @@ func buildUsageExportFilterConditions(filters service.UsageExportFilters) ([]str
 // EstimateDetailRows 使用 PostgreSQL EXPLAIN (FORMAT JSON) 做零数据行扫描的毫秒级行数预估，
 // 用于把普通任务与百万行大任务智能分流到快车道 / 慢车道。
 func (r *usageExportReader) EstimateDetailRows(ctx context.Context, filters service.UsageExportFilters, snapshotEnd time.Time) (int64, error) {
-	db, _, err := r.pickDB(ctx)
+	db, _, err := r.pickDB(ctx, false)
 	if err != nil {
 		return 0, err
 	}
@@ -274,7 +277,7 @@ func (r *usageExportReader) FetchDetailBatch(
 	limit int,
 	isAdmin bool,
 ) ([]service.UsageExportDetailRow, error) {
-	db, _, err := r.pickDB(ctx)
+	db, _, err := r.pickDB(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -410,7 +413,7 @@ func (r *usageExportReader) FetchSummarySlice(
 	tzName string,
 	isAdmin bool,
 ) ([]service.UsageExportSummaryRow, error) {
-	db, _, err := r.pickDB(ctx)
+	db, _, err := r.pickDB(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +547,7 @@ func (r *usageExportReader) FetchSummarySlice(
 
 // LoadUserAPIKeysAndGroups 为普通用户一次性预加载其全部 API Key 名称与分组名称。
 func (r *usageExportReader) LoadUserAPIKeysAndGroups(ctx context.Context, userID int64) (*service.UsageExportDictionaries, error) {
-	db, _, err := r.pickDB(ctx)
+	db, _, err := r.pickDB(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -599,7 +602,7 @@ func (r *usageExportReader) LoadMissingDictionaries(
 	ctx context.Context,
 	userIDs, apiKeyIDs, groupIDs, accountIDs []int64,
 ) (*service.UsageExportDictionaries, error) {
-	db, _, err := r.pickDB(ctx)
+	db, _, err := r.pickDB(ctx, false)
 	if err != nil {
 		return nil, err
 	}

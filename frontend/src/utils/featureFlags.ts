@@ -139,6 +139,11 @@ export const FeatureFlags = {
     mode: 'opt-in',
     label: 'Affiliate',
   }),
+  usageExportUser: defineFlag({
+    key: 'usage_export_user_enabled',
+    mode: 'opt-in',
+    label: 'User Usage Export',
+  }),
   // Read-only: enabled by the deployment's MCP_PUBLIC_URL, not an admin toggle.
   mcp: defineFlag({
     key: 'mcp_enabled',

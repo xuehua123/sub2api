@@ -1384,6 +1384,10 @@ export default {
         label: 'Allow users to view their own error requests',
         description: 'When enabled, users can see a redacted view of their failed requests on the usage page (no internal/upstream details). Requires ops monitoring enabled to have data.',
       },
+      user_usage_export: {
+        label: 'Allow regular users to export usage records',
+        description: 'Disabled by default. Admins can always use async usage export in the admin panel to test first; enable this toggle when ready to open the Export Data entry to regular users.',
+      },
       saveSettings: 'Save Settings',
       saving: 'Saving...',
       settingsSaved: 'Settings saved successfully',

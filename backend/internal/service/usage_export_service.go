@@ -611,7 +611,7 @@ func (s *UsageExportService) runTask(task *UsageExportTask) {
 			return
 		}
 		failCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.repo.MarkTaskFailed(failCtx, task.ID, exportedRows, err.Error())
+		_ = s.repo.MarkTaskFailed(failCtx, task.ID, exportedRows, formatTaskFailureMessage(task.Scope, err))
 		fCancel()
 		logger.L().Warn("usage_export: task failed",
 			zap.Int64("task_id", task.ID),
@@ -648,7 +648,7 @@ func (s *UsageExportService) runTask(task *UsageExportTask) {
 			return
 		}
 		failCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = s.repo.MarkTaskFailed(failCtx, task.ID, exportedRows, "save export file: "+saveErr.Error())
+		_ = s.repo.MarkTaskFailed(failCtx, task.ID, exportedRows, formatTaskFailureMessage(task.Scope, fmt.Errorf("save export file: %w", saveErr)))
 		fCancel()
 		return
 	}
@@ -983,7 +983,22 @@ func (s *UsageExportService) executeSummaryTask(ctx context.Context, task *Usage
 		if merged[i].Model != merged[j].Model {
 			return merged[i].Model < merged[j].Model
 		}
-		return merged[i].APIKeyID < merged[j].APIKeyID
+		if merged[i].UserID != merged[j].UserID {
+			return merged[i].UserID < merged[j].UserID
+		}
+		if merged[i].APIKeyID != merged[j].APIKeyID {
+			return merged[i].APIKeyID < merged[j].APIKeyID
+		}
+		if merged[i].AccountID != merged[j].AccountID {
+			return merged[i].AccountID < merged[j].AccountID
+		}
+		if merged[i].GroupID != merged[j].GroupID {
+			return merged[i].GroupID < merged[j].GroupID
+		}
+		if merged[i].EntitlementID != merged[j].EntitlementID {
+			return merged[i].EntitlementID < merged[j].EntitlementID
+		}
+		return merged[i].BillingMode < merged[j].BillingMode
 	})
 
 	dicts, err := s.reader.LoadMissingDictionaries(
@@ -1593,4 +1608,32 @@ func optIntString(v *int) string {
 		return ""
 	}
 	return strconv.Itoa(*v)
+}
+
+// formatTaskFailureMessage 对普通用户侧的错误文案脱敏，避免泄露内部从库 IP、SQL 细节或服务器文件路径；
+// 完整原始错误始终记录在服务端日志中，管理员任务可保留诊断摘要。
+func formatTaskFailureMessage(scope string, err error) string {
+	if err == nil {
+		return ""
+	}
+	switch {
+	case errors.Is(err, ErrUsageExportMaxRowsExceeded):
+		return ErrUsageExportMaxRowsExceeded.Message
+	case errors.Is(err, ErrUsageExportReadDBUnavailable):
+		return ErrUsageExportReadDBUnavailable.Message
+	case errors.Is(err, ErrUsageExportDiskQuotaExceeded):
+		return ErrUsageExportDiskQuotaExceeded.Message
+	case errors.Is(err, ErrUsageExportRecoveryConflict):
+		return "export query conflicted with standby sync; please retry or narrow the date range"
+	case errors.Is(err, ErrUsageExportQueryTimeout), errors.Is(err, context.DeadlineExceeded):
+		return "export timed out; please narrow the date range or use summary export"
+	}
+	if scope != UsageExportScopeAdmin {
+		return "export failed due to a temporary server error; please retry later"
+	}
+	msg := strings.TrimSpace(err.Error())
+	if len(msg) > 500 {
+		msg = msg[:500] + "..."
+	}
+	return msg
 }

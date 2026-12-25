@@ -114,6 +114,53 @@ func (s handlerTestExportStore) CleanupStaleTempFiles(context.Context, time.Dura
 	return nil
 }
 
+type handlerTestSettingRepo struct {
+	values map[string]string
+}
+
+func (r *handlerTestSettingRepo) Get(_ context.Context, key string) (*service.Setting, error) {
+	if v, ok := r.values[key]; ok {
+		return &service.Setting{Key: key, Value: v}, nil
+	}
+	return nil, service.ErrSettingNotFound
+}
+func (r *handlerTestSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := r.values[key]; ok {
+		return v, nil
+	}
+	return "", service.ErrSettingNotFound
+}
+func (r *handlerTestSettingRepo) Set(_ context.Context, key, value string) error {
+	r.values[key] = value
+	return nil
+}
+func (r *handlerTestSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+func (r *handlerTestSettingRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	for k, v := range settings {
+		r.values[k] = v
+	}
+	return nil
+}
+func (r *handlerTestSettingRepo) GetAll(_ context.Context) (map[string]string, error) {
+	out := make(map[string]string, len(r.values))
+	for k, v := range r.values {
+		out[k] = v
+	}
+	return out, nil
+}
+func (r *handlerTestSettingRepo) Delete(_ context.Context, key string) error {
+	delete(r.values, key)
+	return nil
+}
+
 func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{
@@ -146,7 +193,9 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 		},
 	}
 	svc := service.NewUsageExportService(repo, handlerTestExportReader{}, handlerTestExportStore{content: []byte("\xef\xbb\xbfDay,Cost\n")}, nil, nil, cfg)
-	h := NewUsageExportHandler(svc, nil)
+	settingRepo := &handlerTestSettingRepo{values: map[string]string{}}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	h := NewUsageExportHandler(svc, nil, settingSvc)
 
 	r := gin.New()
 	r.GET("/api/v1/usage-export-files/:id", h.DownloadSignedFile)
@@ -154,9 +203,39 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 1416})
 		c.Next()
 	})
+	authGroup.GET("", h.ListTasks)
 	authGroup.POST("/:id/download-url", h.CreateDownloadURL)
 
-	// 1. 正常签发短时下载链接
+	// 0. 默认关闭普通用户开关时：用户侧列表/下载接口全部返回 403，但管理员直链不受影响（便于后台先自测）
+	recDisabled := httptest.NewRecorder()
+	r.ServeHTTP(recDisabled, httptest.NewRequest(http.MethodGet, "/api/v1/usage/export-tasks", nil))
+	require.Equal(t, http.StatusForbidden, recDisabled.Code)
+
+	recURLDisabled := httptest.NewRecorder()
+	r.ServeHTTP(recURLDisabled, httptest.NewRequest(http.MethodPost, "/api/v1/usage/export-tasks/77/download-url", nil))
+	require.Equal(t, http.StatusForbidden, recURLDisabled.Code)
+
+	// 管理员 scope 的签名直链在普通用户开关关闭时依然可用（返回 200 且带 X-Accel-Buffering: no）
+	repo.task.Scope = service.UsageExportScopeAdmin
+	adminURL, _, err := svc.CreateDownloadTicket(context.Background(), 77, service.UsageExportScopeAdmin, 1)
+	require.NoError(t, err)
+	recAdminDL := httptest.NewRecorder()
+	r.ServeHTTP(recAdminDL, httptest.NewRequest(http.MethodGet, adminURL, nil))
+	require.Equal(t, http.StatusOK, recAdminDL.Code)
+	require.Equal(t, "no", recAdminDL.Header().Get("X-Accel-Buffering"))
+	require.Equal(t, "\xef\xbb\xbfDay,Cost\n", recAdminDL.Body.String())
+
+	// 恢复为用户任务并开启后台开关
+	repo.task.Scope = service.UsageExportScopeUser
+	userSignedWhileDisabled, _, err := svc.CreateDownloadTicket(context.Background(), 77, service.UsageExportScopeUser, 1416)
+	require.NoError(t, err)
+	recUserSignedBlocked := httptest.NewRecorder()
+	r.ServeHTTP(recUserSignedBlocked, httptest.NewRequest(http.MethodGet, userSignedWhileDisabled, nil))
+	require.Equal(t, http.StatusForbidden, recUserSignedBlocked.Code)
+
+	settingRepo.values[service.SettingKeyUsageExportUserEnabled] = "true"
+
+	// 1. 开启后正常签发短时下载链接
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/usage/export-tasks/77/download-url", nil)
 	r.ServeHTTP(rec, req)
@@ -171,12 +250,13 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	require.Contains(t, body.Data.URL, "/api/v1/usage-export-files/77?token=")
 
-	// 2. 携带有效短时 token 流式下载成功
+	// 2. 携带有效短时 token 流式下载成功，并禁止 Nginx 落盘缓冲
 	rec2 := httptest.NewRecorder()
 	req2 := httptest.NewRequest(http.MethodGet, body.Data.URL, nil)
 	r.ServeHTTP(rec2, req2)
 	require.Equal(t, http.StatusOK, rec2.Code)
 	require.Contains(t, rec2.Header().Get("Content-Disposition"), "attachment")
+	require.Equal(t, "no", rec2.Header().Get("X-Accel-Buffering"))
 	require.Equal(t, "\xef\xbb\xbfDay,Cost\n", rec2.Body.String())
 
 	// 3. 篡改 token 必须返回 401

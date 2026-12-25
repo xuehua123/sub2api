@@ -781,4 +781,21 @@ func TestUsageExportService_DeepReviewFixes_SlowLaneChainingCancelOrphanAndDownl
 	for _, r := range releases[1:] {
 		r()
 	}
+
+	// 5. 普通用户侧失败文案脱敏，绝不泄露内部从库 IP/路径/SQL；管理员保留诊断细节
+	rawInfraErr := io.ErrUnexpectedEOF
+	userMsg := formatTaskFailureMessage(UsageExportScopeUser, rawInfraErr)
+	require.NotContains(t, userMsg, "EOF")
+	require.Contains(t, userMsg, "temporary server error")
+	require.Equal(t, ErrUsageExportMaxRowsExceeded.Message, formatTaskFailureMessage(UsageExportScopeUser, ErrUsageExportMaxRowsExceeded))
+	require.Contains(t, formatTaskFailureMessage(UsageExportScopeAdmin, rawInfraErr), "EOF")
+
+	// 6. UsageExportUserEnabled 写入系统设置时正确落库
+	bmRepo := &bmUpdateRepoStub{}
+	settingSvc := NewSettingService(bmRepo, cfg)
+	require.NoError(t, settingSvc.UpdateSettings(context.Background(), &SystemSettings{
+		UsageExportUserEnabled:       true,
+		ReferralCreditConversionRate: 1,
+	}))
+	require.Equal(t, "true", bmRepo.updates[SettingKeyUsageExportUserEnabled])
 }

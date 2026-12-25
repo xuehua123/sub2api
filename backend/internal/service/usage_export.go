@@ -51,6 +51,10 @@ var (
 		"USAGE_EXPORT_DISABLED",
 		"usage export service is currently disabled",
 	)
+	ErrUsageExportUserDisabled = infraerrors.Forbidden(
+		"USAGE_EXPORT_USER_DISABLED",
+		"usage export is not yet enabled for regular users",
+	)
 	ErrUsageExportReadDBUnavailable = infraerrors.ServiceUnavailable(
 		"USAGE_EXPORT_READ_DB_UNAVAILABLE",
 		"export read-only database is temporarily unavailable; please retry later",

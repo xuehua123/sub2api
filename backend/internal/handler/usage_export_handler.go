@@ -20,15 +20,30 @@ import (
 
 // UsageExportHandler 处理普通用户侧的使用记录异步导出接口与短时凭证下载。
 type UsageExportHandler struct {
-	exportService *service.UsageExportService
-	apiKeyService *service.APIKeyService
+	exportService  *service.UsageExportService
+	apiKeyService  *service.APIKeyService
+	settingService *service.SettingService
 }
 
-func NewUsageExportHandler(exportService *service.UsageExportService, apiKeyService *service.APIKeyService) *UsageExportHandler {
+func NewUsageExportHandler(
+	exportService *service.UsageExportService,
+	apiKeyService *service.APIKeyService,
+	settingService *service.SettingService,
+) *UsageExportHandler {
 	return &UsageExportHandler{
-		exportService: exportService,
-		apiKeyService: apiKeyService,
+		exportService:  exportService,
+		apiKeyService:  apiKeyService,
+		settingService: settingService,
 	}
+}
+
+// ensureUserExportEnabled 检查后台「允许普通用户异步导出使用记录」总开关（默认关闭；管理员侧不受此限制）。
+func (h *UsageExportHandler) ensureUserExportEnabled(c *gin.Context) bool {
+	if h.settingService == nil || !h.settingService.IsUsageExportUserEnabled(c.Request.Context()) {
+		response.ErrorFrom(c, service.ErrUsageExportUserDisabled)
+		return false
+	}
+	return true
 }
 
 type createUserUsageExportRequest struct {
@@ -52,6 +67,9 @@ type createUserUsageExportRequest struct {
 func (h *UsageExportHandler) CreateTask(c *gin.Context) {
 	if h.exportService == nil {
 		response.ErrorFrom(c, service.ErrUsageExportDisabled)
+		return
+	}
+	if !h.ensureUserExportEnabled(c) {
 		return
 	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
@@ -162,6 +180,9 @@ func (h *UsageExportHandler) ListTasks(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrUsageExportDisabled)
 		return
 	}
+	if !h.ensureUserExportEnabled(c) {
+		return
+	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "User not authenticated")
@@ -185,6 +206,9 @@ func (h *UsageExportHandler) ListTasks(c *gin.Context) {
 func (h *UsageExportHandler) CancelTask(c *gin.Context) {
 	if h.exportService == nil {
 		response.ErrorFrom(c, service.ErrUsageExportDisabled)
+		return
+	}
+	if !h.ensureUserExportEnabled(c) {
 		return
 	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
@@ -217,6 +241,9 @@ func (h *UsageExportHandler) CreateDownloadURL(c *gin.Context) {
 		response.ErrorFrom(c, service.ErrUsageExportDisabled)
 		return
 	}
+	if !h.ensureUserExportEnabled(c) {
+		return
+	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "User not authenticated")
@@ -240,6 +267,9 @@ func (h *UsageExportHandler) CreateDownloadURL(c *gin.Context) {
 func (h *UsageExportHandler) Download(c *gin.Context) {
 	if h.exportService == nil {
 		response.ErrorFrom(c, service.ErrUsageExportDisabled)
+		return
+	}
+	if !h.ensureUserExportEnabled(c) {
 		return
 	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
@@ -277,6 +307,10 @@ func (h *UsageExportHandler) DownloadSignedFile(c *gin.Context) {
 		response.Unauthorized(c, "Invalid or expired download token")
 		return
 	}
+	// 普通用户直链同样受后台开关约束；管理员 scope 直链始终可用，方便后台先测再开放。
+	if scope == service.UsageExportScopeUser && !h.ensureUserExportEnabled(c) {
+		return
+	}
 	res, err := h.exportService.PrepareDownload(c.Request.Context(), taskID, scope, uid)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -307,6 +341,7 @@ func streamUsageExportDownload(c *gin.Context, res *service.UsageExportDownloadR
 	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safeName))
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("X-Accel-Buffering", "no")
 	if res.SizeBytes > 0 {
 		c.Header("Content-Length", strconv.FormatInt(res.SizeBytes, 10))
 	}

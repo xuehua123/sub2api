@@ -264,6 +264,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		SettingKeyAffiliateEnabled,
 		SettingKeyRiskControlEnabled,
 		SettingKeyAllowUserViewErrorRequests,
+		SettingKeyUsageExportUserEnabled,
 		SettingKeyModelPriceUSDCNYRate,
 		SettingKeyModelPriceCNYPerQuotaUSD,
 	}
@@ -444,6 +445,7 @@ func (s *SettingService) GetPublicSettings(ctx context.Context) (*PublicSettings
 		AffiliateEnabled:            settings[SettingKeyAffiliateEnabled] == "true",
 		RiskControlEnabled:          settings[SettingKeyRiskControlEnabled] == "true",
 		AllowUserViewErrorRequests:  settings[SettingKeyAllowUserViewErrorRequests] == "true",
+		UsageExportUserEnabled:      settings[SettingKeyUsageExportUserEnabled] == "true",
 		ModelPriceUSDCNYRate:        modelPriceUSDCNYRate,
 		ModelPriceCNYPerQuotaUSD:    modelPriceCNYPerQuotaUSD,
 		SubscriptionEnabled:         !isFalseSettingValue(settings[SettingKeySubscriptionEnabled]),
@@ -616,6 +618,21 @@ func (s *SettingService) IsUserErrorViewAllowed(ctx context.Context) bool {
 	return vals[SettingKeyAllowUserViewErrorRequests] == "true"
 }
 
+// IsUsageExportUserEnabled reads whether regular users are allowed to use async
+// usage export. Admins are always allowed regardless of this switch.
+// Fail-closed: returns false on error or when unset.
+func (s *SettingService) IsUsageExportUserEnabled(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	vals, err := s.settingRepo.GetMultiple(ctx, []string{SettingKeyUsageExportUserEnabled})
+	if err != nil {
+		slog.Warn("failed to get usage_export_user_enabled setting, defaulting to false", "error", err)
+		return false
+	}
+	return vals[SettingKeyUsageExportUserEnabled] == "true"
+}
+
 // PublicSettingsInjectionPayload is the JSON shape embedded into HTML as
 // `window.__APP_CONFIG__` so the frontend can hydrate feature flags & site
 // config before the first XHR finishes.
@@ -741,6 +758,7 @@ type PublicSettingsInjectionPayload struct {
 	AffiliateEnabled              bool    `json:"affiliate_enabled"`
 	RiskControlEnabled            bool    `json:"risk_control_enabled"`
 	AllowUserViewErrorRequests    bool    `json:"allow_user_view_error_requests"`
+	UsageExportUserEnabled        bool    `json:"usage_export_user_enabled"`
 	ModelPriceUSDCNYRate          float64 `json:"model_price_usd_cny_rate"`
 	ModelPriceCNYPerQuotaUSD      float64 `json:"model_price_cny_per_quota_usd"`
 	SubscriptionEnabled           bool    `json:"subscription_enabled"`
@@ -857,6 +875,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AffiliateEnabled:                     settings.AffiliateEnabled,
 		RiskControlEnabled:                   settings.RiskControlEnabled,
 		AllowUserViewErrorRequests:           settings.AllowUserViewErrorRequests,
+		UsageExportUserEnabled:               settings.UsageExportUserEnabled,
 		ModelPriceUSDCNYRate:                 settings.ModelPriceUSDCNYRate,
 		ModelPriceCNYPerQuotaUSD:             settings.ModelPriceCNYPerQuotaUSD,
 	}, nil

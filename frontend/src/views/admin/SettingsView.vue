@@ -6177,6 +6177,21 @@
                 <span class="toggle-slider"></span>
               </label>
             </div>
+            <!-- User async usage export switch (admin is always enabled) -->
+            <div class="flex items-center justify-between border-t border-gray-100 pt-4 dark:border-dark-700">
+              <div>
+                <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
+                  {{ t('admin.settings.user_usage_export.label') }}
+                </label>
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                  {{ t('admin.settings.user_usage_export.description') }}
+                </p>
+              </div>
+              <label class="toggle">
+                <input v-model="form.usage_export_user_enabled" type="checkbox" />
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
           </div>
         </div>
         </div>
@@ -10658,6 +10673,8 @@ const form = reactive<SettingsForm>({
   affiliate_enabled: false,
   // Allow user view error requests
   allow_user_view_error_requests: false,
+  // Allow regular users to use async usage export (admin is always allowed)
+  usage_export_user_enabled: false,
 });
 
 const connectivityAdvancedOpen = ref(false);
@@ -12649,6 +12666,7 @@ async function saveSettings() {
       // Affiliate (邀请返利) feature switch
       affiliate_enabled: form.affiliate_enabled,
       allow_user_view_error_requests: form.allow_user_view_error_requests,
+      usage_export_user_enabled: form.usage_export_user_enabled,
     };
 
     // 仅当 openai_fast_policy_settings 已成功从后端加载时才回写，

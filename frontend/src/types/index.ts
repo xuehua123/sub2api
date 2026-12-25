@@ -324,6 +324,7 @@ export interface PublicSettings {
   service_quota_enabled: boolean
   affiliate_enabled: boolean
   allow_user_view_error_requests?: boolean
+  usage_export_user_enabled?: boolean
   model_price_usd_cny_rate: number
   model_price_cny_per_quota_usd: number
   /** True when the deployment configures MCP_PUBLIC_URL; MCP is disabled otherwise. */

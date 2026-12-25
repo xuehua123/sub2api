@@ -192,7 +192,12 @@
               <button @click="resetFilters" class="btn btn-secondary">
                 {{ t('common.reset') }}
               </button>
-              <button v-if="activeTab === 'usage'" @click="openExportDialog" class="btn btn-primary inline-flex items-center gap-1.5">
+              <button
+                v-if="activeTab === 'usage' && userExportEnabled"
+                data-test="user-export-usage-btn"
+                @click="openExportDialog"
+                class="btn btn-primary inline-flex items-center gap-1.5"
+              >
                 {{ t('usage.exportCenter.button') }}
                 <span
                   v-if="activeExportTasksCount > 0"
@@ -728,6 +733,7 @@
   </Teleport>
 
   <UsageExportDialog
+    v-if="userExportEnabled"
     :show="exportDialogVisible"
     scope="user"
     :start-date="startDate"
@@ -1204,6 +1210,7 @@ const handleIpGeoBatchFailed = () => {
 }
 
 const openExportDialog = () => {
+  if (!userExportEnabled.value) return
   exportDialogVisible.value = true
 }
 
@@ -1276,6 +1283,7 @@ const hideTokenTooltip = () => {
 // ── Error Requests Tab ──────────────────────────────────────────────────────
 const activeTab = ref<'usage' | 'errors'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
+const userExportEnabled = computed(() => appStore.cachedPublicSettings?.usage_export_user_enabled === true)
 
 const errorRows = ref<UserErrorRequest[]>([])
 const errorLoading = ref(false)
