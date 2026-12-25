@@ -202,4 +202,30 @@ describe('UsageExportDialog', () => {
     )
     wrapper.unmount()
   })
+
+  it('disables submit when startDate > endDate and shows visible error if task list fails to load', async () => {
+    listUserExportTasks.mockRejectedValueOnce(new Error('replica offline'))
+
+    const wrapper = mount(UsageExportDialog, {
+      props: {
+        show: true,
+        scope: 'user',
+        startDate: '2026-12-25',
+        endDate: '2026-12-01',
+        filters: {}
+      },
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Pagination: true
+        }
+      }
+    })
+    await flushPromises()
+
+    const submitBtn = wrapper.findAll('button').find((b) => b.text() === 'usage.exportCenter.submitSummary')!
+    expect((submitBtn.element as HTMLButtonElement).disabled).toBe(true)
+    expect(wrapper.text()).toContain('replica offline')
+    wrapper.unmount()
+  })
 })

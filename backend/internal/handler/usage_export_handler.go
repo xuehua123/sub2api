@@ -257,7 +257,7 @@ func (h *UsageExportHandler) Download(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	streamUsageExportDownload(c, res, h.exportService.DownloadRateLimitBytesPerSec())
+	streamUsageExportDownload(c, res, h.exportService)
 }
 
 // DownloadSignedFile 通过 2 分钟短时 HMAC 能力凭证提供浏览器原生流式文件下载（不占前端内存）。
@@ -282,15 +282,22 @@ func (h *UsageExportHandler) DownloadSignedFile(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	streamUsageExportDownload(c, res, h.exportService.DownloadRateLimitBytesPerSec())
+	streamUsageExportDownload(c, res, h.exportService)
 }
 
-func streamUsageExportDownload(c *gin.Context, res *service.UsageExportDownloadResult, rateLimitBytesPerSec int64) {
+func streamUsageExportDownload(c *gin.Context, res *service.UsageExportDownloadResult, svc *service.UsageExportService) {
 	if res.RedirectURL != "" {
 		c.Redirect(http.StatusFound, res.RedirectURL)
 		return
 	}
 	defer func() { _ = res.Reader.Close() }()
+
+	releaseSlot, ok := svc.AcquireDownloadSlot()
+	if !ok {
+		response.ErrorFrom(c, service.ErrUsageExportTooManyDownloads)
+		return
+	}
+	defer releaseSlot()
 
 	safeName := path.Base(strings.ReplaceAll(res.FileName, `"`, ""))
 	if safeName == "" || safeName == "." || safeName == "/" {
@@ -305,6 +312,6 @@ func streamUsageExportDownload(c *gin.Context, res *service.UsageExportDownloadR
 	}
 	c.Status(http.StatusOK)
 
-	reader := service.NewRateLimitedReader(c.Request.Context(), res.Reader, rateLimitBytesPerSec)
+	reader := service.NewRateLimitedReader(c.Request.Context(), res.Reader, svc.DownloadRateLimitBytesPerSec())
 	_, _ = io.Copy(c.Writer, reader)
 }

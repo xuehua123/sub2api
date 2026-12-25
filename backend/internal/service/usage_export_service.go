@@ -41,15 +41,21 @@ type UsageExportService struct {
 	startOnce sync.Once
 	stopOnce  sync.Once
 
+	lifecycleMu sync.Mutex
+	stopping    bool
+
 	workerCtx    context.Context
 	workerCancel context.CancelFunc
 	wg           sync.WaitGroup
 
-	fastSem chan struct{}
-	slowSem chan struct{}
+	fastSem     chan struct{}
+	slowSem     chan struct{}
+	downloadSem chan struct{}
 
 	nowFunc func() time.Time
 }
+
+const defaultUsageExportMaxConcurrentDownloads = 8
 
 func NewUsageExportService(
 	repo UsageExportRepository,
@@ -73,7 +79,25 @@ func NewUsageExportService(
 	}
 	svc.fastSem = make(chan struct{}, svc.fastLaneConcurrency())
 	svc.slowSem = make(chan struct{}, svc.slowLaneConcurrency())
+	svc.downloadSem = make(chan struct{}, defaultUsageExportMaxConcurrentDownloads)
 	return svc
+}
+
+// AcquireDownloadSlot 限制本地流式下载并发数（默认全局最多 8 个并发，配合单路 10 MB/s 封顶出口带宽 <= 80 MB/s）。
+// S3/R2 预签名直链不走服务器带宽，无需占用此槽位。
+func (s *UsageExportService) AcquireDownloadSlot() (func(), bool) {
+	if s == nil || s.downloadSem == nil {
+		return func() {}, true
+	}
+	select {
+	case s.downloadSem <- struct{}{}:
+		var once sync.Once
+		return func() {
+			once.Do(func() { <-s.downloadSem })
+		}, true
+	default:
+		return nil, false
+	}
 }
 
 func (s *UsageExportService) now() time.Time {
@@ -246,9 +270,13 @@ func (s *UsageExportService) Stop() {
 		return
 	}
 	s.stopOnce.Do(func() {
+		s.lifecycleMu.Lock()
+		s.stopping = true
 		if s.workerCancel != nil {
 			s.workerCancel()
 		}
+		s.lifecycleMu.Unlock()
+
 		if s.timingWheel != nil {
 			s.timingWheel.Cancel(usageExportWorkerName)
 			s.timingWheel.Cancel(usageExportCleanupName)
@@ -295,7 +323,8 @@ func (s *UsageExportService) CreateTask(ctx context.Context, input CreateUsageEx
 	}
 
 	maxDays := s.maxRangeDays(scope, exportType)
-	maxDur := time.Duration(maxDays)*24*time.Hour + time.Second
+	// 预留 2 小时夏令时（DST）回拨余量，避免跨秋季夏令时的合法 31 天区间被误拒
+	maxDur := time.Duration(maxDays)*24*time.Hour + 2*time.Hour
 	if input.Filters.EndTime.Sub(input.Filters.StartTime) > maxDur {
 		return nil, infraerrors.BadRequest("USAGE_EXPORT_RANGE_TOO_LARGE", fmt.Sprintf("date range cannot exceed %d days for %s export", maxDays, exportType))
 	}
@@ -521,12 +550,32 @@ func (s *UsageExportService) dispatchLane(lane string) {
 			return
 		}
 
+		// 在锁内原子判定 stopping 与 wg.Add(1)，彻底消除与 Stop() 中 wg.Wait() 的并发竞态 panic。
+		s.lifecycleMu.Lock()
+		if s.stopping {
+			s.lifecycleMu.Unlock()
+			<-sem
+			requeueCtx, rCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.repo.RequeueRunningTask(requeueCtx, task.ID)
+			rCancel()
+			return
+		}
 		s.wg.Add(1)
+		s.lifecycleMu.Unlock()
+
 		go func(t *UsageExportTask) {
 			defer s.wg.Done()
-			defer func() { <-sem }()
+			released := false
+			releaseSem := func() {
+				if !released {
+					released = true
+					<-sem
+				}
+			}
+			defer releaseSem()
 			s.runTask(t)
-			// 完成一个任务后立刻检查同车道是否还有排队任务
+			// 必须先释放当前车道槽位，再触发下一轮派发；否则慢车道（容量=1）无法立即续跑下一条排队任务。
+			releaseSem()
 			s.dispatchLane(t.Lane)
 		}(task)
 	}
@@ -584,10 +633,19 @@ func (s *UsageExportService) runTask(task *UsageExportTask) {
 	fileName := fmt.Sprintf("%s.%s", fileStem, ext)
 	fileKey := fmt.Sprintf("%s/u%d/task_%d_%s.%s", task.Scope, task.CreatedBy, task.ID, s.now().UTC().Format("20060102T150405"), ext)
 
+	// 落盘/上传前刷新一次心跳，避免大体积 S3 上传期间租约过期
+	_ = s.repo.TouchTaskHeartbeat(taskCtx, task.ID)
+
 	sizeBytes, saveErr := s.store.SaveFromTempFile(taskCtx, fileKey, tempPath, contentType)
 	if saveErr != nil {
 		if tempPath != "" {
 			_ = os.Remove(tempPath)
+		}
+		if s.workerCtx.Err() != nil {
+			requeueCtx, rCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.repo.RequeueRunningTask(requeueCtx, task.ID)
+			rCancel()
+			return
 		}
 		failCtx, fCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.repo.MarkTaskFailed(failCtx, task.ID, exportedRows, "save export file: "+saveErr.Error())
@@ -604,10 +662,16 @@ func (s *UsageExportService) runTask(task *UsageExportTask) {
 
 	expiresAt := s.now().Add(s.fileTTL())
 	markCtx, mCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	err = s.repo.MarkTaskSucceeded(markCtx, task.ID, exportedRows, s.store.Driver(), finalFormat, fileKey, fileName, sizeBytes, partCount, expiresAt)
+	updated, err := s.repo.MarkTaskSucceeded(markCtx, task.ID, exportedRows, s.store.Driver(), finalFormat, fileKey, fileName, sizeBytes, partCount, expiresAt)
 	mCancel()
 	if err != nil {
+		_ = s.store.Delete(context.Background(), fileKey)
 		logger.L().Warn("usage_export: mark succeeded failed", zap.Int64("task_id", task.ID), zap.Error(err))
+		return
+	}
+	if !updated {
+		// 并发取消导致未更新为 succeeded：立即删除孤儿导出文件，避免永久占用磁盘水位
+		_ = s.store.Delete(context.Background(), fileKey)
 		return
 	}
 
@@ -706,7 +770,7 @@ func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageE
 			return exportedRows, "", "", 0, err
 		}
 
-		rows, err := s.fetchDetailBatchWithRetry(ctx, task.ID, exportedRows, task.Filters, task.SnapshotEndAt, cursorTS, cursorID, batchLimit, isAdmin)
+		rows, err := s.fetchDetailBatchWithRetry(ctx, task.ID, task.Filters, task.SnapshotEndAt, cursorTS, cursorID, batchLimit, isAdmin)
 		if err != nil {
 			writer.Abort()
 			return exportedRows, "", "", 0, err
@@ -779,7 +843,6 @@ func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageE
 func (s *UsageExportService) fetchDetailBatchWithRetry(
 	ctx context.Context,
 	taskID int64,
-	exportedRows int64,
 	filters UsageExportFilters,
 	snapshotEnd time.Time,
 	cursorTS *time.Time,
@@ -800,8 +863,8 @@ func (s *UsageExportService) fetchDetailBatchWithRetry(
 		if cancelErr := s.checkCanceled(ctx, taskID); cancelErr != nil {
 			return nil, cancelErr
 		}
-		// 刷新心跳，避免多次重试期间被误判为卡死任务
-		_ = s.repo.UpdateTaskProgress(ctx, taskID, exportedRows, 0)
+		// 仅刷新心跳 updated_at，避免重置已推进的 progress_pct
+		_ = s.repo.TouchTaskHeartbeat(ctx, taskID)
 		logger.L().Warn("usage_export: retrying detail batch after standby conflict/timeout",
 			zap.Int64("task_id", taskID),
 			zap.Int("attempt", attempt+1),
@@ -842,8 +905,7 @@ func (s *UsageExportService) executeSummaryTask(ctx context.Context, task *Usage
 		if err := s.checkCanceled(ctx, task.ID); err != nil {
 			return 0, "", "", 0, err
 		}
-		baseProgress := int(math.Round(float64(idx) / float64(max(len(slices), 1)) * 95))
-		sliceRows, err := s.fetchSummarySliceAdaptive(ctx, task, sl.start, sl.end, 0, isAdmin, int64(len(agg)), baseProgress)
+		sliceRows, err := s.fetchSummarySliceAdaptive(ctx, task, sl.start, sl.end, 0, isAdmin)
 		if err != nil {
 			return 0, "", "", 0, err
 		}
@@ -965,8 +1027,6 @@ func (s *UsageExportService) fetchSummarySliceAdaptive(
 	sliceStart, sliceEnd time.Time,
 	depth int,
 	isAdmin bool,
-	currentRows int64,
-	heartbeatPct int,
 ) ([]UsageExportSummaryRow, error) {
 	if err := s.checkCanceled(ctx, task.ID); err != nil {
 		return nil, err
@@ -980,7 +1040,7 @@ func (s *UsageExportService) fetchSummarySliceAdaptive(
 		return nil, err
 	}
 	// 发生从库冲突/超时拆分时立刻刷新心跳，防止递归细拆总耗时超过 stale_running_seconds 被误抢占
-	_ = s.repo.UpdateTaskProgress(ctx, task.ID, currentRows, max(heartbeatPct, 1))
+	_ = s.repo.TouchTaskHeartbeat(ctx, task.ID)
 	dur := sliceEnd.Sub(sliceStart)
 	if dur > 15*time.Minute && depth < 6 {
 		mid := sliceStart.Add(dur / 2)
@@ -990,11 +1050,11 @@ func (s *UsageExportService) fetchSummarySliceAdaptive(
 			zap.Duration("slice_duration", dur),
 			zap.Error(err),
 		)
-		left, err := s.fetchSummarySliceAdaptive(ctx, task, sliceStart, mid, depth+1, isAdmin, currentRows, heartbeatPct)
+		left, err := s.fetchSummarySliceAdaptive(ctx, task, sliceStart, mid, depth+1, isAdmin)
 		if err != nil {
 			return nil, err
 		}
-		right, err := s.fetchSummarySliceAdaptive(ctx, task, mid, sliceEnd, depth+1, isAdmin, currentRows+int64(len(left)), heartbeatPct)
+		right, err := s.fetchSummarySliceAdaptive(ctx, task, mid, sliceEnd, depth+1, isAdmin)
 		if err != nil {
 			return nil, err
 		}
@@ -1005,7 +1065,7 @@ func (s *UsageExportService) fetchSummarySliceAdaptive(
 		if cancelErr := s.checkCanceled(ctx, task.ID); cancelErr != nil {
 			return nil, cancelErr
 		}
-		_ = s.repo.UpdateTaskProgress(ctx, task.ID, currentRows, max(heartbeatPct, 1))
+		_ = s.repo.TouchTaskHeartbeat(ctx, task.ID)
 		timer := time.NewTimer(time.Duration(attempt) * time.Second)
 		select {
 		case <-ctx.Done():
@@ -1139,20 +1199,35 @@ func (s *UsageExportService) cleanupExpiredFiles() {
 	ctx, cancel := context.WithTimeout(s.workerCtx, 2*time.Minute)
 	defer cancel()
 
-	tasks, err := s.repo.ListExpiredSucceededTasks(ctx, s.now(), 100)
-	if err != nil {
-		logger.L().Warn("usage_export: list expired tasks failed", zap.Error(err))
-		return
+	// 清理因进程异常强杀（SIGKILL/OOM）残留的超期 .tmp 半成品文件，防止长期侵蚀磁盘水位
+	staleTempAge := s.taskTimeout() + time.Hour
+	if staleTempAge < 2*time.Hour {
+		staleTempAge = 2 * time.Hour
 	}
-	for i := range tasks {
-		t := &tasks[i]
-		if t.FileKey != nil && strings.TrimSpace(*t.FileKey) != "" {
-			if delErr := s.store.Delete(ctx, *t.FileKey); delErr != nil {
-				logger.L().Warn("usage_export: delete expired file failed", zap.Int64("task_id", t.ID), zap.Error(delErr))
+	if err := s.store.CleanupStaleTempFiles(ctx, staleTempAge); err != nil {
+		logger.L().Warn("usage_export: cleanup stale temp files failed", zap.Error(err))
+	}
+
+	const batchLimit = 100
+	for round := 0; round < 5; round++ {
+		tasks, err := s.repo.ListExpiredSucceededTasks(ctx, s.now(), batchLimit)
+		if err != nil {
+			logger.L().Warn("usage_export: list expired tasks failed", zap.Error(err))
+			return
+		}
+		for i := range tasks {
+			t := &tasks[i]
+			if t.FileKey != nil && strings.TrimSpace(*t.FileKey) != "" {
+				if delErr := s.store.Delete(ctx, *t.FileKey); delErr != nil {
+					logger.L().Warn("usage_export: delete expired file failed", zap.Int64("task_id", t.ID), zap.Error(delErr))
+				}
+			}
+			if markErr := s.repo.MarkTaskExpired(ctx, t.ID); markErr != nil {
+				logger.L().Warn("usage_export: mark task expired failed", zap.Int64("task_id", t.ID), zap.Error(markErr))
 			}
 		}
-		if markErr := s.repo.MarkTaskExpired(ctx, t.ID); markErr != nil {
-			logger.L().Warn("usage_export: mark task expired failed", zap.Int64("task_id", t.ID), zap.Error(markErr))
+		if len(tasks) < batchLimit {
+			break
 		}
 	}
 }
@@ -1293,6 +1368,12 @@ func formatUserDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionaries
 	if r.ChannelID != nil && exposed[*r.ChannelID] && strings.TrimSpace(r.UpstreamResponseModel) != "" {
 		displayModel = r.UpstreamResponseModel
 	}
+	// 用户侧隐私边界：必须优先展示客户端请求的 requested_reasoning_effort，绝不向普通用户泄露分组限档/重映射后的上游 reasoning_effort。
+	userEffort := strings.TrimSpace(r.RequestedReasoning)
+	if userEffort == "" {
+		userEffort = r.ReasoningEffort
+	}
+	firstSSEEventMs := FirstSSEEventMsOrFallback(r.FirstSSEEventMs, r.FirstTokenMs)
 	groupName := ""
 	if r.GroupID != nil {
 		groupName = dicts.Groups[*r.GroupID]
@@ -1302,7 +1383,7 @@ func formatUserDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionaries
 		dicts.APIKeys[r.APIKeyID],
 		groupName,
 		displayModel,
-		r.ReasoningEffort,
+		userEffort,
 		r.InboundEndpoint,
 		r.IPAddress,
 		exportRequestTypeLabel(r.RequestType, r.Stream, r.OpenAIWSMode),
@@ -1315,7 +1396,7 @@ func formatUserDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionaries
 		strconv.FormatFloat(r.ActualCost, 'f', 8, 64),
 		strconv.FormatFloat(r.TotalCost, 'f', 8, 64),
 		optIntString(r.FirstClientFlushMs),
-		optIntString(r.FirstSSEEventMs),
+		optIntString(firstSSEEventMs),
 		optIntString(r.FirstTokenMs),
 		strconv.Itoa(r.DurationMs),
 	}
@@ -1361,6 +1442,18 @@ func formatAdminDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionarie
 	}
 	accountBilled := baseStatsCost * accMult
 
+	var billingSrcPtr *string
+	if bs := strings.TrimSpace(r.BillingSource); bs != "" {
+		billingSrcPtr = &bs
+	}
+	billingSource := (&UsageLog{
+		BillingType:    r.BillingType,
+		SubscriptionID: r.SubscriptionID,
+		EntitlementID:  r.EntitlementID,
+		BillingSource:  billingSrcPtr,
+	}).EffectiveBillingSource()
+	firstSSEEventMs := FirstSSEEventMsOrFallback(r.FirstSSEEventMs, r.FirstTokenMs)
+
 	return []string{
 		r.CreatedAt.In(loc).Format("2006-01-02 15:04:05"),
 		userLabel.Email,
@@ -1375,7 +1468,7 @@ func formatAdminDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionarie
 		r.ReasoningEffort,
 		groupName,
 		entitlementStr,
-		r.BillingSource,
+		billingSource,
 		r.InboundEndpoint,
 		r.UpstreamEndpoint,
 		exportRequestTypeLabel(r.RequestType, r.Stream, r.OpenAIWSMode),
@@ -1395,7 +1488,7 @@ func formatAdminDetailRow(r *UsageExportDetailRow, dicts *UsageExportDictionarie
 		strconv.FormatFloat(r.ActualCost, 'f', 6, 64),
 		strconv.FormatFloat(accountBilled, 'f', 6, 64),
 		optIntString(r.FirstClientFlushMs),
-		optIntString(r.FirstSSEEventMs),
+		optIntString(firstSSEEventMs),
 		optIntString(r.FirstTokenMs),
 		strconv.Itoa(r.DurationMs),
 		r.RequestID,

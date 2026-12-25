@@ -211,6 +211,37 @@ func (s *localUsageExportFileStore) Delete(_ context.Context, key string) error 
 	return nil
 }
 
+func (s *localUsageExportFileStore) CleanupStaleTempFiles(_ context.Context, olderThan time.Duration) error {
+	return cleanupStaleTempDir(filepath.Join(s.baseDir, ".tmp"), olderThan)
+}
+
+func cleanupStaleTempDir(tmpDir string, olderThan time.Duration) error {
+	if olderThan <= 0 {
+		olderThan = 2 * time.Hour
+	}
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		if errorsIsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	cutoff := time.Now().Add(-olderThan)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(tmpDir, entry.Name()))
+		}
+	}
+	return nil
+}
+
 func errorsIsNotExist(err error) bool {
 	return os.IsNotExist(err)
 }
@@ -322,4 +353,8 @@ func (s *s3UsageExportFileStore) Delete(ctx context.Context, key string) error {
 		Key:    &objectKey,
 	})
 	return err
+}
+
+func (s *s3UsageExportFileStore) CleanupStaleTempFiles(_ context.Context, olderThan time.Duration) error {
+	return cleanupStaleTempDir(s.tmpDir, olderThan)
 }

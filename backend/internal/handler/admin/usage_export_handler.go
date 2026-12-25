@@ -242,6 +242,13 @@ func (h *UsageExportHandler) Download(c *gin.Context) {
 	}
 	defer func() { _ = res.Reader.Close() }()
 
+	releaseSlot, ok := h.exportService.AcquireDownloadSlot()
+	if !ok {
+		response.ErrorFrom(c, service.ErrUsageExportTooManyDownloads)
+		return
+	}
+	defer releaseSlot()
+
 	safeName := path.Base(strings.ReplaceAll(res.FileName, `"`, ""))
 	if safeName == "" || safeName == "." || safeName == "/" {
 		safeName = "usage_export.csv"

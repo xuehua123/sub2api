@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -58,4 +59,19 @@ func TestLocalUsageExportFileStore_SaveOpenDeleteAndTraversalGuard(t *testing.T)
 	_, _, err = store.Open(context.Background(), "user/u1416/task_1.csv")
 	require.ErrorIs(t, err, service.ErrUsageExportExpired)
 	require.NoError(t, store.CheckQuota(context.Background()))
+
+	// 残留 .tmp 文件按修改时间自动清理，进行中的新鲜临时文件保留
+	staleTmp, err := store.CreateTempFile("stale")
+	require.NoError(t, err)
+	oldTime := time.Now().Add(-3 * time.Hour)
+	require.NoError(t, os.Chtimes(staleTmp, oldTime, oldTime))
+
+	freshTmp, err := store.CreateTempFile("fresh")
+	require.NoError(t, err)
+
+	require.NoError(t, store.CleanupStaleTempFiles(context.Background(), 2*time.Hour))
+	_, err = os.Stat(staleTmp)
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(freshTmp)
+	require.NoError(t, err)
 }

@@ -237,7 +237,8 @@ const (
 	exportUserDetailColumns = `
 		id, created_at, user_id, api_key_id, group_id, channel_id,
 		model, COALESCE(requested_model, ''), COALESCE(upstream_response_model, ''),
-		COALESCE(reasoning_effort, ''), COALESCE(inbound_endpoint, ''), COALESCE(ip_address, ''),
+		COALESCE(reasoning_effort, ''), COALESCE(requested_reasoning_effort, ''),
+		COALESCE(inbound_endpoint, ''), COALESCE(ip_address, ''),
 		request_type, stream, openai_ws_mode, billing_type, COALESCE(billing_source, ''),
 		COALESCE(billing_mode, ''), COALESCE(image_count, 0),
 		input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
@@ -245,7 +246,7 @@ const (
 		first_client_flush_ms, first_sse_event_ms, first_token_ms, COALESCE(duration_ms, 0)
 	`
 	exportAdminDetailColumns = `
-		id, created_at, user_id, api_key_id, account_id, group_id, channel_id, entitlement_id,
+		id, created_at, user_id, api_key_id, account_id, group_id, channel_id, subscription_id, entitlement_id,
 		model, COALESCE(requested_model, ''), COALESCE(upstream_model, ''), COALESCE(upstream_response_model, ''),
 		upstream_model_mismatch,
 		COALESCE(reasoning_effort, ''), COALESCE(requested_reasoning_effort, ''),
@@ -323,6 +324,7 @@ func (r *usageExportReader) FetchDetailBatch(
 			var (
 				groupID               sql.NullInt64
 				channelID             sql.NullInt64
+				subscriptionID        sql.NullInt64
 				entitlementID         sql.NullInt64
 				mismatch              sql.NullBool
 				reqType               sql.NullInt16
@@ -334,7 +336,7 @@ func (r *usageExportReader) FetchDetailBatch(
 			)
 			if err := rows.Scan(
 				&row.ID, &row.CreatedAt, &row.UserID, &row.APIKeyID, &row.AccountID,
-				&groupID, &channelID, &entitlementID,
+				&groupID, &channelID, &subscriptionID, &entitlementID,
 				&row.Model, &row.RequestedModel, &row.UpstreamModel, &row.UpstreamResponseModel,
 				&mismatch,
 				&row.ReasoningEffort, &row.RequestedReasoning,
@@ -353,6 +355,7 @@ func (r *usageExportReader) FetchDetailBatch(
 			}
 			row.GroupID = exportNullInt64Ptr(groupID)
 			row.ChannelID = exportNullInt64Ptr(channelID)
+			row.SubscriptionID = exportNullInt64Ptr(subscriptionID)
 			row.EntitlementID = exportNullInt64Ptr(entitlementID)
 			row.UpstreamModelMismatch = exportNullBoolPtr(mismatch)
 			row.RequestType = exportNullInt16Ptr(reqType)
@@ -373,7 +376,8 @@ func (r *usageExportReader) FetchDetailBatch(
 			if err := rows.Scan(
 				&row.ID, &row.CreatedAt, &row.UserID, &row.APIKeyID, &groupID, &channelID,
 				&row.Model, &row.RequestedModel, &row.UpstreamResponseModel,
-				&row.ReasoningEffort, &row.InboundEndpoint, &row.IPAddress,
+				&row.ReasoningEffort, &row.RequestedReasoning,
+				&row.InboundEndpoint, &row.IPAddress,
 				&reqType, &row.Stream, &row.OpenAIWSMode, &row.BillingType, &row.BillingSource,
 				&row.BillingMode, &row.ImageCount,
 				&row.InputTokens, &row.OutputTokens, &row.CacheReadTokens, &row.CacheCreationTokens,
@@ -554,7 +558,7 @@ func (r *usageExportReader) LoadUserAPIKeysAndGroups(ctx context.Context, userID
 	qCtx, cancel := context.WithTimeout(ctx, r.queryTimeout())
 	defer cancel()
 
-	keyRows, err := db.QueryContext(qCtx, "SELECT id, name FROM api_keys WHERE user_id = $1", userID)
+	keyRows, err := db.QueryContext(qCtx, "SELECT id, COALESCE(name, '') FROM api_keys WHERE user_id = $1", userID)
 	if err != nil {
 		return nil, classifyExportPGError(err)
 	}
@@ -571,7 +575,7 @@ func (r *usageExportReader) LoadUserAPIKeysAndGroups(ctx context.Context, userID
 		return nil, classifyExportPGError(err)
 	}
 
-	groupRows, err := db.QueryContext(qCtx, "SELECT id, name FROM groups")
+	groupRows, err := db.QueryContext(qCtx, "SELECT id, COALESCE(name, '') FROM groups")
 	if err != nil {
 		return nil, classifyExportPGError(err)
 	}

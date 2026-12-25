@@ -146,6 +146,9 @@
           <div v-if="tasksLoading && tasks.length === 0" class="py-4 text-center text-sm text-gray-500 dark:text-gray-400">
             {{ t('usage.exportCenter.loadingTasks') }}
           </div>
+          <div v-else-if="loadError && tasks.length === 0" class="py-4 text-center text-sm text-rose-600 dark:text-rose-400">
+            {{ loadError }}
+          </div>
           <div v-else-if="tasks.length === 0" class="py-6 text-center text-sm text-gray-500 dark:text-gray-400">
             {{ t('usage.exportCenter.noTasks') }}
           </div>
@@ -299,6 +302,7 @@ const selectedDimensions = ref<UsageExportSummaryDimension[]>(
 
 const tasks = ref<UsageExportTask[]>([])
 const tasksLoading = ref(false)
+const loadError = ref('')
 const tasksPage = ref(1)
 const tasksPageSize = ref(6)
 const tasksTotal = ref(0)
@@ -340,7 +344,7 @@ const summaryDesc = computed(() =>
 const filterChips = computed(() => (props.filterLabels || []).filter((item) => Boolean(item)))
 
 const canSubmit = computed(() => {
-  if (!props.startDate || !props.endDate) return false
+  if (!props.startDate || !props.endDate || props.startDate > props.endDate) return false
   if (exportType.value === 'summary' && selectedDimensions.value.length === 0) return false
   return true
 })
@@ -387,6 +391,7 @@ const loadTasks = async (silent = false) => {
         ? await usageExportAPI.listAdminExportTasks(tasksPage.value, tasksPageSize.value)
         : await usageExportAPI.listUserExportTasks(tasksPage.value, tasksPageSize.value)
     if (seq !== requestSeq) return
+    loadError.value = ''
     tasks.value = res.items || []
     tasksTotal.value = res.total || 0
     const activeCount = tasks.value.filter((item) => item.status === 'pending' || item.status === 'running').length
@@ -402,8 +407,9 @@ const loadTasks = async (silent = false) => {
         pendingAutoDownloadTaskId.value = null
       }
     }
-  } catch (error) {
+  } catch (error: any) {
     if (!silent) {
+      loadError.value = error?.message || t('usage.failedToLoad')
       console.error('Failed to load export tasks:', error)
     }
   } finally {

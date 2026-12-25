@@ -53,11 +53,12 @@ func (r *handlerTestExportRepo) GetTaskStatus(context.Context, int64) (string, e
 func (r *handlerTestExportRepo) UpdateTaskProgress(context.Context, int64, int64, int) error {
 	return nil
 }
+func (r *handlerTestExportRepo) TouchTaskHeartbeat(context.Context, int64) error { return nil }
 func (r *handlerTestExportRepo) CancelTask(context.Context, int64, string, *int64, int64) (bool, error) {
 	return true, nil
 }
-func (r *handlerTestExportRepo) MarkTaskSucceeded(context.Context, int64, int64, string, string, string, string, int64, int, time.Time) error {
-	return nil
+func (r *handlerTestExportRepo) MarkTaskSucceeded(context.Context, int64, int64, string, string, string, string, int64, int, time.Time) (bool, error) {
+	return true, nil
 }
 func (r *handlerTestExportRepo) MarkTaskFailed(context.Context, int64, int64, string) error {
 	return nil
@@ -109,6 +110,9 @@ func (s handlerTestExportStore) PresignDownloadURL(context.Context, string, stri
 	return "", false, nil
 }
 func (s handlerTestExportStore) Delete(context.Context, string) error { return nil }
+func (s handlerTestExportStore) CleanupStaleTempFiles(context.Context, time.Duration) error {
+	return nil
+}
 
 func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	gin.SetMode(gin.TestMode)

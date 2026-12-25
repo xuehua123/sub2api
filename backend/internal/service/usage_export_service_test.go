@@ -77,13 +77,19 @@ func (s *stubExportFileStore) Delete(_ context.Context, key string) error {
 	s.mu.Unlock()
 	return nil
 }
+func (s *stubExportFileStore) CleanupStaleTempFiles(context.Context, time.Duration) error {
+	return nil
+}
 
 type stubExportRepo struct {
-	mu          sync.Mutex
-	nextID      int64
-	tasks       map[int64]*UsageExportTask
-	recentCount int64
-	createErr   error
+	mu           sync.Mutex
+	nextID       int64
+	tasks        map[int64]*UsageExportTask
+	pendingQueue []*UsageExportTask
+	recentCount  int64
+	createErr    error
+	heartbeats   int
+	onMarkSucc   func(taskID int64) bool
 }
 
 func newStubExportRepo() *stubExportRepo {
@@ -121,7 +127,17 @@ func (r *stubExportRepo) ListTasks(_ context.Context, _ string, _ *int64, params
 func (r *stubExportRepo) CountRecentTasksByCreator(context.Context, int64, string, time.Time) (int64, error) {
 	return r.recentCount, nil
 }
-func (r *stubExportRepo) ClaimNextPendingTask(context.Context, string, int64) (*UsageExportTask, error) {
+func (r *stubExportRepo) ClaimNextPendingTask(_ context.Context, lane string, _ int64) (*UsageExportTask, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, t := range r.pendingQueue {
+		if t.Lane == lane && t.Status == UsageExportStatusPending {
+			r.pendingQueue = append(r.pendingQueue[:i], r.pendingQueue[i+1:]...)
+			t.Status = UsageExportStatusRunning
+			cp := *t
+			return &cp, nil
+		}
+	}
 	return nil, nil
 }
 func (r *stubExportRepo) GetTaskStatus(_ context.Context, taskID int64) (string, error) {
@@ -142,6 +158,12 @@ func (r *stubExportRepo) UpdateTaskProgress(_ context.Context, taskID int64, exp
 	}
 	return nil
 }
+func (r *stubExportRepo) TouchTaskHeartbeat(_ context.Context, _ int64) error {
+	r.mu.Lock()
+	r.heartbeats++
+	r.mu.Unlock()
+	return nil
+}
 func (r *stubExportRepo) CancelTask(_ context.Context, taskID int64, _ string, _ *int64, _ int64) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -151,10 +173,13 @@ func (r *stubExportRepo) CancelTask(_ context.Context, taskID int64, _ string, _
 	}
 	return false, nil
 }
-func (r *stubExportRepo) MarkTaskSucceeded(_ context.Context, taskID int64, exportedRows int64, storageDriver, format, fileKey, fileName string, fileSizeBytes int64, partCount int, expiresAt time.Time) error {
+func (r *stubExportRepo) MarkTaskSucceeded(_ context.Context, taskID int64, exportedRows int64, storageDriver, format, fileKey, fileName string, fileSizeBytes int64, partCount int, expiresAt time.Time) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if t, ok := r.tasks[taskID]; ok {
+	if r.onMarkSucc != nil && !r.onMarkSucc(taskID) {
+		return false, nil
+	}
+	if t, ok := r.tasks[taskID]; ok && t.Status == UsageExportStatusRunning {
 		t.Status = UsageExportStatusSucceeded
 		t.ExportedRows = exportedRows
 		t.ProgressPct = 100
@@ -165,8 +190,9 @@ func (r *stubExportRepo) MarkTaskSucceeded(_ context.Context, taskID int64, expo
 		t.FileSizeBytes = fileSizeBytes
 		t.PartCount = partCount
 		t.ExpiresAt = &expiresAt
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 func (r *stubExportRepo) MarkTaskFailed(_ context.Context, taskID int64, exportedRows int64, errorMsg string) error {
 	r.mu.Lock()
@@ -515,7 +541,8 @@ func TestUsageExportRowFormatting_UserAndAdminParity(t *testing.T) {
 		Accounts: map[int64]string{20: "upstream-acc"},
 	}
 
-	// 1. User row: derives "image" billing mode from legacy image_count > 0 & respects exposed channel response model
+	// 1. User row: derives "image" billing mode from legacy image_count > 0, respects exposed channel response model,
+	//    shows requested_reasoning_effort (never leaking clamped upstream reasoning_effort), and falls back FirstSSEEventMs to FirstTokenMs.
 	userRow := &UsageExportDetailRow{
 		ID:                    1,
 		CreatedAt:             time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC),
@@ -525,6 +552,8 @@ func TestUsageExportRowFormatting_UserAndAdminParity(t *testing.T) {
 		ChannelID:             &channelID,
 		Model:                 "gpt-image-2",
 		UpstreamResponseModel: "gpt-image-2-2026",
+		ReasoningEffort:       "medium",
+		RequestedReasoning:    "xhigh",
 		ImageCount:            1,
 		RateMultiplier:        1.5,
 		ActualCost:            0.3,
@@ -536,9 +565,12 @@ func TestUsageExportRowFormatting_UserAndAdminParity(t *testing.T) {
 	require.Equal(t, "demo-key", uCells[1])
 	require.Equal(t, "gpt-plus", uCells[2])
 	require.Equal(t, "gpt-image-2-2026", uCells[3])
+	require.Equal(t, "xhigh", uCells[4])
 	require.Equal(t, "image", uCells[8])
 	require.Equal(t, "0.30000000", uCells[14])
 	require.Equal(t, "0.20000000", uCells[15])
+	require.Equal(t, "12", uCells[17])
+	require.Equal(t, "12", uCells[18])
 
 	// 2. Admin row: keeps requested/sent/response/mismatch and numeric cost breakdown
 	adminRow := &UsageExportDetailRow{
@@ -625,4 +657,128 @@ func TestUsageExportService_EmptyDetailExportProducesValidHeaderCSV(t *testing.T
 	require.NoError(t, err)
 	require.Len(t, records, 1)
 	require.Equal(t, userDetailCSVHeaders(), records[0])
+}
+
+func TestUsageExportService_DeepReviewFixes_SlowLaneChainingCancelOrphanAndDownloadCap(t *testing.T) {
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "test-secret"},
+		UsageExport: config.UsageExportConfig{
+			Enabled:                true,
+			FastLaneConcurrency:    3,
+			SlowLaneConcurrency:    1,
+			UserDetailMaxRangeDays: 31,
+			UserHourlyLimit:        10,
+			BatchSize:              100,
+			BatchSleepMs:           1,
+			FileTTLHours:           24,
+		},
+	}
+
+	// 1. 慢车道（cap=1）释放槽位后立刻续跑下一条排队任务（不依赖定时器）
+	repo := newStubExportRepo()
+	store := newStubExportFileStore(t)
+	reader := &stubExportReader{
+		dicts: &UsageExportDictionaries{
+			Users:    map[int64]UsageExportUserLabel{},
+			APIKeys:  map[int64]string{},
+			Groups:   map[int64]string{},
+			Accounts: map[int64]string{},
+		},
+	}
+	svc := NewUsageExportService(repo, reader, store, nil, nil, cfg)
+	now := time.Date(2026, 12, 25, 16, 0, 0, 0, time.UTC)
+	svc.nowFunc = func() time.Time { return now }
+
+	for _, id := range []int64{1, 2} {
+		uid := id
+		task := &UsageExportTask{
+			ID:            id,
+			Scope:         UsageExportScopeUser,
+			ExportType:    UsageExportTypeDetail,
+			Lane:          UsageExportLaneSlow,
+			Status:        UsageExportStatusPending,
+			CreatedBy:     uid,
+			Filters:       UsageExportFilters{StartTime: now.Add(-24 * time.Hour), EndTime: now, UserID: &uid},
+			Timezone:      "UTC",
+			SnapshotEndAt: now,
+		}
+		repo.tasks[id] = task
+		repo.pendingQueue = append(repo.pendingQueue, task)
+	}
+
+	svc.dispatchLane(UsageExportLaneSlow)
+	require.Eventually(t, func() bool {
+		repo.mu.Lock()
+		defer repo.mu.Unlock()
+		return repo.tasks[1].Status == UsageExportStatusSucceeded && repo.tasks[2].Status == UsageExportStatusSucceeded
+	}, 2*time.Second, 20*time.Millisecond)
+	svc.Stop()
+
+	// 2. 并发取消发生在 MarkTaskSucceeded 时，必须清理孤儿文件不留垃圾
+	repo2 := newStubExportRepo()
+	store2 := newStubExportFileStore(t)
+	repo2.onMarkSucc = func(taskID int64) bool {
+		repo2.tasks[taskID].Status = UsageExportStatusCanceled
+		return false
+	}
+	svc2 := NewUsageExportService(repo2, reader, store2, nil, nil, cfg)
+	uid := int64(9)
+	tCancel := &UsageExportTask{
+		ID:            55,
+		Scope:         UsageExportScopeUser,
+		ExportType:    UsageExportTypeDetail,
+		Lane:          UsageExportLaneFast,
+		Status:        UsageExportStatusRunning,
+		CreatedBy:     uid,
+		Filters:       UsageExportFilters{StartTime: now.Add(-24 * time.Hour), EndTime: now, UserID: &uid},
+		Timezone:      "UTC",
+		SnapshotEndAt: now,
+	}
+	repo2.tasks[55] = tCancel
+	svc2.runTask(tCancel)
+	store2.mu.Lock()
+	require.Empty(t, store2.saved, "orphan file must be deleted when MarkTaskSucceeded loses cancel race")
+	store2.mu.Unlock()
+
+	// 3. 秋季夏令时（DST）31 天 + 1 小时合法范围不被误拒；32 天仍被拒绝
+	dstTask, err := svc2.CreateTask(context.Background(), CreateUsageExportTaskInput{
+		Scope:      UsageExportScopeUser,
+		ExportType: UsageExportTypeDetail,
+		CreatedBy:  100,
+		Filters: UsageExportFilters{
+			StartTime: now.Add(-(31*24*time.Hour + time.Hour)),
+			EndTime:   now,
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, dstTask)
+
+	_, err = svc2.CreateTask(context.Background(), CreateUsageExportTaskInput{
+		Scope:      UsageExportScopeUser,
+		ExportType: UsageExportTypeDetail,
+		CreatedBy:  101,
+		Filters: UsageExportFilters{
+			StartTime: now.Add(-32 * 24 * time.Hour),
+			EndTime:   now,
+		},
+	})
+	require.Error(t, err)
+	svc2.Stop()
+
+	// 4. 本地并发下载槽位限流保护（满 8 并发后第 9 个返回 false，释放后恢复）
+	releases := make([]func(), 0, defaultUsageExportMaxConcurrentDownloads)
+	for i := 0; i < defaultUsageExportMaxConcurrentDownloads; i++ {
+		rel, ok := svc2.AcquireDownloadSlot()
+		require.True(t, ok)
+		releases = append(releases, rel)
+	}
+	_, ok := svc2.AcquireDownloadSlot()
+	require.False(t, ok)
+	releases[0]()
+	relExtra, ok := svc2.AcquireDownloadSlot()
+	require.True(t, ok)
+	relExtra()
+	for _, r := range releases[1:] {
+		r()
+	}
 }

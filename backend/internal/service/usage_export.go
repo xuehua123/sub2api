@@ -100,6 +100,10 @@ var (
 		"USAGE_EXPORT_QUERY_TIMEOUT",
 		"export query slice timed out",
 	)
+	ErrUsageExportTooManyDownloads = infraerrors.TooManyRequests(
+		"USAGE_EXPORT_TOO_MANY_DOWNLOADS",
+		"too many concurrent export downloads in progress; please retry shortly",
+	)
 )
 
 // UsageExportFilters 定义异步导出任务的过滤条件（序列化存入 JSONB）。
@@ -163,6 +167,7 @@ type UsageExportDetailRow struct {
 	AccountID               int64
 	GroupID                 *int64
 	ChannelID               *int64
+	SubscriptionID          *int64
 	EntitlementID           *int64
 	Model                   string
 	RequestedModel          string
@@ -267,8 +272,9 @@ type UsageExportRepository interface {
 	ClaimNextPendingTask(ctx context.Context, lane string, staleRunningAfterSeconds int64) (*UsageExportTask, error)
 	GetTaskStatus(ctx context.Context, taskID int64) (string, error)
 	UpdateTaskProgress(ctx context.Context, taskID int64, exportedRows int64, progressPct int) error
+	TouchTaskHeartbeat(ctx context.Context, taskID int64) error
 	CancelTask(ctx context.Context, taskID int64, scope string, ownerUserID *int64, canceledBy int64) (bool, error)
-	MarkTaskSucceeded(ctx context.Context, taskID int64, exportedRows int64, storageDriver, format, fileKey, fileName string, fileSizeBytes int64, partCount int, expiresAt time.Time) error
+	MarkTaskSucceeded(ctx context.Context, taskID int64, exportedRows int64, storageDriver, format, fileKey, fileName string, fileSizeBytes int64, partCount int, expiresAt time.Time) (bool, error)
 	MarkTaskFailed(ctx context.Context, taskID int64, exportedRows int64, errorMsg string) error
 	RequeueRunningTask(ctx context.Context, taskID int64) error
 	ListExpiredSucceededTasks(ctx context.Context, now time.Time, limit int) ([]UsageExportTask, error)
@@ -295,6 +301,7 @@ type UsageExportFileStore interface {
 	Open(ctx context.Context, key string) (io.ReadCloser, int64, error)
 	PresignDownloadURL(ctx context.Context, key, fileName string, expiry time.Duration) (string, bool, error)
 	Delete(ctx context.Context, key string) error
+	CleanupStaleTempFiles(ctx context.Context, olderThan time.Duration) error
 }
 
 // SanitizeCSVCell 防范 Excel/LibreOffice 公式注入（与前端 escapeCSVValue 保持一致）。

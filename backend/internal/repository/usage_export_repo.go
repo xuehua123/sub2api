@@ -354,6 +354,16 @@ func (r *usageExportRepository) UpdateTaskProgress(ctx context.Context, taskID i
 	return err
 }
 
+func (r *usageExportRepository) TouchTaskHeartbeat(ctx context.Context, taskID int64) error {
+	const query = `
+		UPDATE usage_export_tasks
+		SET updated_at = NOW()
+		WHERE id = $1 AND status = $2
+	`
+	_, err := r.sql.ExecContext(ctx, query, taskID, service.UsageExportStatusRunning)
+	return err
+}
+
 func (r *usageExportRepository) CancelTask(ctx context.Context, taskID int64, scope string, ownerUserID *int64, canceledBy int64) (bool, error) {
 	args := []any{
 		service.UsageExportStatusCanceled,
@@ -396,7 +406,7 @@ func (r *usageExportRepository) MarkTaskSucceeded(
 	fileSizeBytes int64,
 	partCount int,
 	expiresAt time.Time,
-) error {
+) (bool, error) {
 	const query = `
 		UPDATE usage_export_tasks
 		SET status = $2,
@@ -414,7 +424,7 @@ func (r *usageExportRepository) MarkTaskSucceeded(
 			updated_at = NOW()
 		WHERE id = $1 AND status = $11
 	`
-	_, err := r.sql.ExecContext(
+	res, err := r.sql.ExecContext(
 		ctx,
 		query,
 		taskID,
@@ -429,7 +439,14 @@ func (r *usageExportRepository) MarkTaskSucceeded(
 		expiresAt,
 		service.UsageExportStatusRunning,
 	)
-	return err
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func (r *usageExportRepository) MarkTaskFailed(ctx context.Context, taskID int64, exportedRows int64, errorMsg string) error {

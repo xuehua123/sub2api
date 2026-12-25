@@ -3,7 +3,7 @@
  * Supports summary reports (per-day sliced aggregation) and detail exports (keyset streaming + auto-split ZIP).
  */
 
-import { apiClient } from './client'
+import { apiClient, buildApiUrl } from './client'
 import type { PaginatedResponse, UsageRequestType } from '@/types'
 
 export type UsageExportScope = 'user' | 'admin'
@@ -151,8 +151,9 @@ export async function createAdminExportDownloadURL(taskId: number): Promise<Usag
  * 触发浏览器原生流式下载（零前端内存占用，支持大体积分卷 ZIP 与 R2 预签名直链）。
  */
 export function triggerNativeExportDownload(url: string, fileName?: string): void {
+  const resolvedUrl = url.startsWith('/') ? buildApiUrl(url) : url
   const link = document.createElement('a')
-  link.href = url
+  link.href = resolvedUrl
   if (fileName) {
     link.download = fileName
   }
