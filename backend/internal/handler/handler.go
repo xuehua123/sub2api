@@ -30,6 +30,7 @@ type AdminHandlers struct {
 	System                 *admin.SystemHandler
 	Subscription           *admin.SubscriptionHandler
 	Usage                  *admin.UsageHandler
+	UsageExport            *admin.UsageExportHandler
 	UserAttribute          *admin.UserAttributeHandler
 	ErrorPassthrough       *admin.ErrorPassthroughHandler
 	TLSFingerprintProfile  *admin.TLSFingerprintProfileHandler
@@ -57,6 +58,7 @@ type Handlers struct {
 	MCPOAuth         *MCPOAuthHandler
 	APIKey           *APIKeyHandler
 	Usage            *UsageHandler
+	UsageExport      *UsageExportHandler
 	Redeem           *RedeemHandler
 	Subscription     *SubscriptionHandler
 	Entitlement      *EntitlementHandler

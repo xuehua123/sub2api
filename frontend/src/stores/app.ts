@@ -405,6 +405,7 @@ export const useAppStore = defineStore('app', () => {
         service_quota_enabled: false,
         affiliate_enabled: false,
         allow_user_view_error_requests: false,
+        usage_export_user_enabled: false,
         model_price_usd_cny_rate: 7.0,
         model_price_cny_per_quota_usd: 0.068,
         mcp_enabled: false,

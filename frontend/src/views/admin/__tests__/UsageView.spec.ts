@@ -199,7 +199,7 @@ const GroupDistributionChartStub = {
 const mountRouteFilteredUsageView = () => mount(UsageView, {
   global: { stubs: {
     AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-    UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+    UsageTable: true, UsageExportDialog: true, UsageCleanupDialog: true,
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
     DateRangePicker: true, Icon: true, TokenUsageTrend: true,
     ModelDistributionChart: true, GroupDistributionChart: true,
@@ -427,7 +427,7 @@ describe('admin UsageView distribution metric toggles', () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UsageTable: true, UsageExportDialog: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: ModelDistributionChartStub, GroupDistributionChart: GroupDistributionChartStub,
@@ -671,7 +671,7 @@ describe('admin UsageView entitlement usage observability', () => {
         UsageStatsCards: true,
         UsageFilters: UsageFiltersStub,
         UsageTable: true,
-        UsageExportProgress: true,
+        UsageExportDialog: true,
         UsageCleanupDialog: true,
         UserBalanceHistoryModal: true,
         AuditLogModal: true,
@@ -705,66 +705,24 @@ describe('admin UsageView entitlement usage observability', () => {
     expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ entitlement_id: 321 }))
   })
 
-  it('exports entitlement_id and billing_source labels', async () => {
+  it('opens async export dialog with entitlement_id filter instead of browser Excel export', async () => {
     const wrapper = mountUsageView()
     vi.advanceTimersByTime(120)
     await flushPromises()
 
-    adminUsageList.mockResolvedValueOnce({
-      total: 1,
-      pages: 1,
-      items: [
-        {
-          created_at: '2026-06-12T00:00:00Z',
-          user: { email: 'admin@example.com' },
-          api_key: { name: 'key-a' },
-          account: { name: 'account-a' },
-          model: 'gpt-5',
-          upstream_model: null,
-          reasoning_effort: null,
-          group: { name: 'sub-group' },
-          entitlement_id: 99,
-          billing_source: 'entitlement_balance_fallback',
-          inbound_endpoint: '/v1/chat/completions',
-          upstream_endpoint: '/chat/completions',
-          request_type: 'sync',
-          input_tokens: 10,
-          output_tokens: 20,
-          cache_read_tokens: 0,
-          cache_creation_tokens: 0,
-          input_cost: 0.001,
-          output_cost: 0.002,
-          cache_read_cost: 0,
-          cache_creation_cost: 0,
-          rate_multiplier: 1,
-          account_rate_multiplier: 1,
-          total_cost: 0.003,
-          actual_cost: 0.003,
-          first_client_flush_ms: null,
-          first_sse_event_ms: null,
-          first_token_ms: null,
-          duration_ms: 120,
-          request_id: 'req-export-entitlement',
-          user_agent: 'vitest',
-          ip_address: '127.0.0.1',
-        },
-      ],
-    })
+    await wrapper.find('[data-test="apply-entitlement-filter"]').trigger('click')
+    await flushPromises()
 
     await wrapper.find('[data-test="export-usage"]').trigger('click')
     await flushPromises()
 
-    const headers = aoaToSheetMock.mock.calls[0][0][0]
-    expect(headers).toContain('Entitlement ID')
-    expect(headers).toContain('Billing Source')
-
-    const exportedRows = sheetAddAoaMock.mock.calls[0][1]
-    expect(exportedRows[0]).toContain(99)
-    expect(exportedRows[0]).toContain('Entitlement Overage Balance Fallback')
-    expect(saveAsMock).toHaveBeenCalled()
+    expect((wrapper.vm as any).exportDialogVisible).toBe(true)
+    expect((wrapper.vm as any).adminExportFilters).toMatchObject({ entitlement_id: 321 })
+    expect(adminUsageList).not.toHaveBeenCalled()
+    expect(saveAsMock).not.toHaveBeenCalled()
   })
 
-  it('clears lower-bound pagination when applying entitlement_id filter and exports all pages with exact_total', async () => {
+  it('clears lower-bound pagination when applying entitlement_id filter and forwards entitlement_id to async export dialog', async () => {
     list.mockResolvedValueOnce({ items: [], total: 21, pages: 2, total_is_lower_bound: true })
       .mockResolvedValueOnce({ items: [], total: 5, pages: 1 })
 
@@ -786,61 +744,12 @@ describe('admin UsageView entitlement usage observability', () => {
     expect(pagination.props('total')).toBe(5)
     expect(pagination.props('totalIsLowerBound')).toBe(false)
 
-    const makeRow = (idx: number) => ({
-      created_at: '2026-06-12T00:00:00Z',
-      user: { email: 'admin@example.com' },
-      api_key: { name: 'key-a' },
-      account: { name: 'account-a' },
-      model: 'gpt-5',
-      upstream_model: null,
-      reasoning_effort: null,
-      group: { name: 'sub-group' },
-      entitlement_id: 321,
-      billing_source: 'entitlement_quota',
-      inbound_endpoint: '/v1/responses',
-      upstream_endpoint: '/responses',
-      request_type: 'stream',
-      input_tokens: 10,
-      output_tokens: 20,
-      cache_read_tokens: 0,
-      cache_creation_tokens: 0,
-      input_cost: 0.001,
-      output_cost: 0.002,
-      cache_read_cost: 0,
-      cache_creation_cost: 0,
-      rate_multiplier: 1,
-      account_rate_multiplier: 1,
-      total_cost: 0.003,
-      actual_cost: 0.003,
-      first_client_flush_ms: null,
-      first_sse_event_ms: null,
-      first_token_ms: null,
-      duration_ms: 120,
-      request_id: `req-${idx}`,
-      user_agent: 'vitest',
-      ip_address: '127.0.0.1',
-    })
-
-    adminUsageList.mockReset()
-      .mockResolvedValueOnce({ total: 105, pages: 2, items: Array.from({ length: 100 }, (_, i) => makeRow(i)) })
-      .mockResolvedValueOnce({ total: 105, pages: 2, items: Array.from({ length: 5 }, (_, i) => makeRow(100 + i)) })
-
     await wrapper.find('[data-test="export-usage"]').trigger('click')
     await flushPromises()
 
-    expect(adminUsageList).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ page: 1, page_size: 100, exact_total: true, entitlement_id: 321 }),
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    )
-    expect(adminUsageList).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ page: 2, page_size: 100, exact_total: true, entitlement_id: 321 }),
-      expect.objectContaining({ signal: expect.any(AbortSignal) })
-    )
-    const exportedRows = sheetAddAoaMock.mock.calls.flatMap((call: any[]) => call[1])
-    expect(exportedRows).toHaveLength(105)
-    expect(saveAsMock).toHaveBeenCalled()
+    expect((wrapper.vm as any).exportDialogVisible).toBe(true)
+    expect((wrapper.vm as any).adminExportFilters).toMatchObject({ entitlement_id: 321 })
+    expect(adminUsageList).not.toHaveBeenCalled()
   })
 })
 
@@ -871,7 +780,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UsageTable: true, UsageExportDialog: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
@@ -927,7 +836,7 @@ describe('admin UsageView ranking tab', () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UsageTable: true, UsageExportDialog: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
@@ -991,7 +900,7 @@ describe('admin UsageView column settings migration', () => {
     const wrapper = mount(UsageView, {
       global: { stubs: {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
-        UsageTable: true, UsageExportProgress: true, UsageCleanupDialog: true,
+        UsageTable: true, UsageExportDialog: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
         DateRangePicker: true, Icon: true, TokenUsageTrend: true,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
@@ -1048,97 +957,41 @@ describe('admin UsageView column settings migration', () => {
   })
 })
 
-describe('admin UsageView model audit export', () => {
+describe('admin UsageView async export dialog', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     list.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
-    adminUsageList.mockReset().mockResolvedValue({
-      items: [{
-        id: 1,
-        created_at: '2026-08-04T00:00:00Z',
-        user: { id: 7, email: 'alice@test.com', username: 'Alice' },
-        model: 'gpt-5.6-sol',
-        upstream_model: 'gpt-5.5',
-        upstream_response_model: 'gpt-5.4',
-        upstream_model_mismatch: true,
-        request_type: 'sync',
-        input_tokens: 1,
-        output_tokens: 1,
-        cache_read_tokens: 0,
-        cache_creation_tokens: 0,
-        duration_ms: 10,
-      }],
-      total: 1,
-      pages: 1,
-    })
+    adminUsageList.mockReset().mockResolvedValue({ items: [], total: 0, pages: 0 })
     getStats.mockReset().mockResolvedValue({
       total_requests: 0, total_input_tokens: 0, total_output_tokens: 0,
       total_cache_tokens: 0, total_tokens: 0, total_cost: 0, total_actual_cost: 0, average_duration_ms: 0,
     })
     getSnapshotV2.mockReset().mockResolvedValue({ trend: [], models: [], groups: [] })
     getModelStats.mockReset().mockResolvedValue({ models: [] })
-    aoaToSheetMock.mockClear()
-    sheetAddAoaMock.mockClear()
-    saveAsMock.mockClear()
-    writeMock.mockClear()
   })
 
   afterEach(() => {
     vi.useRealTimers()
   })
 
-  it('exports requested, sent, response, and mismatch as separate admin columns', async () => {
+  it('opens async export dialog and forwards active admin filters without browser pagination', async () => {
     const wrapper = mountRouteFilteredUsageView()
     vi.advanceTimersByTime(120)
     await flushPromises()
     ;(wrapper.vm as any).filters.native_compaction_v2 = true
+    ;(wrapper.vm as any).filters.upstream_model_mismatch = true
+    ;(wrapper.vm as any).filters.user_id = 1416
 
-    await (wrapper.vm as any).exportToExcel()
+    expect((wrapper.vm as any).exportDialogVisible).toBe(false)
+    ;(wrapper.vm as any).openExportDialog()
     await flushPromises()
 
-    expect(adminUsageList).toHaveBeenCalledWith(
-      expect.objectContaining({ native_compaction_v2: true }),
-      expect.anything()
-    )
-
-    const headers = aoaToSheetMock.mock.calls[0][0][0]
-    expect(headers.slice(1, 3)).toEqual(['User', 'Username'])
-    expect(headers.slice(5, 9)).toEqual([
-      'Requested model',
-      'Sent upstream model',
-      'Upstream response model',
-      'Upstream model mismatch',
-    ])
-    const row = sheetAddAoaMock.mock.calls[0][1][0]
-    expect(row.slice(1, 3)).toEqual(['alice@test.com', 'Alice'])
-    expect(row.slice(5, 9)).toEqual(['gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'Yes'])
-    expect(saveAsMock).toHaveBeenCalledTimes(1)
-  })
-
-  it('exports numeric cost components for image and text-only requests', async () => {
-    adminUsageList.mockResolvedValueOnce({
-      items: [
-        { input_cost: 0.001, image_input_cost: 0.020, image_output_cost: 0.120, total_cost: 0.141 },
-        { output_cost: 0.003, cache_read_cost: 0.002, cache_creation_cost: 0.004, total_cost: 0.009 },
-      ],
-      total: 2,
-      pages: 1,
+    expect((wrapper.vm as any).exportDialogVisible).toBe(true)
+    expect((wrapper.vm as any).adminExportFilters).toMatchObject({
+      native_compaction_v2: true,
+      upstream_model_mismatch: true,
+      user_id: 1416,
     })
-    const wrapper = mountRouteFilteredUsageView()
-    vi.advanceTimersByTime(120)
-    await flushPromises()
-    await (wrapper.vm as any).exportToExcel()
-    await flushPromises()
-
-    const headers = aoaToSheetMock.mock.calls[0][0][0]
-    const rows = sheetAddAoaMock.mock.calls[0][1]
-    const costColumns = [
-      'admin.usage.inputCost', 'admin.usage.outputCost', 'usage.imageInputCost',
-      'usage.imageOutputCost', 'admin.usage.cacheReadCost', 'admin.usage.cacheCreationCost',
-    ].map(header => headers.indexOf(header))
-    expect(rows.map(row => costColumns.map(column => row[column]))).toEqual([
-      [0.001, 0, 0.020, 0.120, 0, 0],
-      [0, 0.003, 0, 0, 0.002, 0.004],
-    ])
+    expect(adminUsageList).not.toHaveBeenCalled()
   })
 })

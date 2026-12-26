@@ -86,6 +86,9 @@ const messages: Record<string, string> = {
   'usage.compactionOnly': 'Compaction Only',
   'usage.exporting': 'Exporting',
   'usage.exportCsv': 'Export CSV',
+  'usage.exportCenter.button': 'Export Data',
+  'usage.exportCenter.dimGroup': 'Group',
+  'usage.exportCenter.dimBillingMode': 'Billing Mode',
   'usage.failedToLoad': 'Failed to load',
   'usage.noDataToExport': 'No data',
   'usage.preparingExport': 'Preparing export',
@@ -195,7 +198,7 @@ const usageLog = {
 }
 
 function mountUsageView() {
-  return mount(UsageView, { global: { stubs: { AppLayout: AppLayoutStub, TablePageLayout: TablePageLayoutStub, DataTable: DataTableStub, Pagination: true, Select: true, DateRangePicker: true, Icon: true, Teleport: true } } })
+  return mount(UsageView, { global: { stubs: { AppLayout: AppLayoutStub, TablePageLayout: TablePageLayoutStub, DataTable: DataTableStub, UsageExportDialog: true, Pagination: true, Select: true, DateRangePicker: true, Icon: true, Teleport: true } } })
 }
 
 describe('user UsageView tooltip', () => {
@@ -351,43 +354,8 @@ describe('user UsageView tooltip', () => {
     expect(text).not.toContain('Original')
   })
 
-  it('exports csv with billed and original costs', async () => {
-    const exportedLogs = [
-      {
-        request_id: 'req-user-export',
-        actual_cost: 0.092883,
-        total_cost: 0.092883,
-        rate_multiplier: 1,
-        service_tier: 'priority',
-        input_cost: 0.020285,
-        output_cost: 0.00303,
-        cache_creation_cost: 0.000001,
-        cache_read_cost: 0.069568,
-        input_tokens: 4057,
-        output_tokens: 101,
-        cache_creation_tokens: 4,
-        cache_read_tokens: 278272,
-        cache_creation_5m_tokens: 0,
-        cache_creation_1h_tokens: 0,
-        image_count: 0,
-        image_size: null,
-        first_token_ms: 12,
-        first_sse_event_ms: 10,
-        first_client_flush_ms: 11,
-        duration_ms: 345,
-        ip_address: '203.0.113.10',
-        created_at: '2026-03-08T00:00:00Z',
-        model: 'gpt-5.4',
-        reasoning_effort: null,
-        api_key: { name: 'demo-key' },
-      },
-    ]
-
-    query.mockResolvedValue({
-      items: exportedLogs,
-      total: 1,
-      pages: 1,
-    })
+  it('opens async export dialog and forwards current filters including native_compaction_v2', async () => {
+    query.mockResolvedValue({ items: [], total: 1, pages: 1 })
     getStats.mockResolvedValue({
       total_requests: 1,
       total_tokens: 100,
@@ -395,16 +363,6 @@ describe('user UsageView tooltip', () => {
       avg_duration_ms: 1,
     })
     list.mockResolvedValue({ items: [] })
-
-    let exportedBlob: Blob | null = null
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
-      exportedBlob = blob as Blob
-      return 'blob:usage-export'
-    }) as typeof window.URL.createObjectURL
-    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
     const wrapper = mount(UsageView, {
       global: {
@@ -416,6 +374,7 @@ describe('user UsageView tooltip', () => {
           Select: true,
           DateRangePicker: true,
           DataTable: DataTableStub,
+          UsageExportDialog: true,
           Icon: true,
           Teleport: true,
         },
@@ -426,48 +385,25 @@ describe('user UsageView tooltip', () => {
 
     const setupState = (wrapper.vm as any).$?.setupState
     setupState.filters.native_compaction_v2 = true
-    await setupState.exportToCSV()
+    setupState.filters.model = 'gpt-6.3-astra'
+    expect(setupState.exportDialogVisible).toBe(false)
 
-    expect(exportedBlob).not.toBeNull()
-    const hasSortedExportQuery = query.mock.calls.some((call) => {
-      const params = call[0] as Record<string, unknown> | undefined
-      const config = call[1]
-      return (
-        params?.page_size === 1000 &&
-        params?.sort_by === 'created_at' &&
-        params?.sort_order === 'desc' &&
-        params?.native_compaction_v2 === true &&
-        config === undefined
-      )
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true, usage_export_user_enabled: true }
+    const enabledWrapper = mountUsageView()
+    await flushPromises()
+    const enabledState = (enabledWrapper.vm as any).$?.setupState
+    enabledState.filters.native_compaction_v2 = true
+    enabledState.filters.model = 'gpt-6.3-astra'
+
+    await enabledWrapper.find('[data-test="user-export-usage-btn"]').trigger('click')
+    expect(enabledState.exportDialogVisible).toBe(true)
+    expect(enabledState.exportFilterPayload).toMatchObject({
+      native_compaction_v2: true,
+      model: 'gpt-6.3-astra',
     })
-    expect(hasSortedExportQuery).toBe(true)
-    expect(clickSpy).toHaveBeenCalled()
-    expect(showSuccess).toHaveBeenCalled()
     expect(setupState.columns.some((column: { key: string }) => column.key === 'ip_address')).toBe(true)
-    const csv = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result))
-      reader.onerror = () => reject(reader.error)
-      reader.readAsText(exportedBlob as Blob)
-    })
-    const csvBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(reader.result as ArrayBuffer)
-      reader.onerror = () => reject(reader.error)
-      reader.readAsArrayBuffer(exportedBlob as Blob)
-    })
-    const csvBytes = new Uint8Array(csvBuffer)
-    expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf])
-    const csvBody = csv.replace(/^\uFEFF/, '')
-    expect(csvBody).toContain('Cost')
-    expect(csvBody).toContain('0.09288300')
-    expect(csvBody).toContain('Rate Multiplier')
-    expect(csvBody).toContain('Billed Cost')
-    expect(csvBody).toContain('Original Cost')
-
-    window.URL.createObjectURL = originalCreateObjectURL
-    window.URL.revokeObjectURL = originalRevokeObjectURL
-    clickSpy.mockRestore()
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
+    enabledWrapper.unmount()
   })
 
   it('propagates and resets the native compaction filter for logs and stats', async () => {
@@ -527,9 +463,9 @@ describe('user UsageView tooltip', () => {
     expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
   })
 
-  it('keeps the initial filters, sort, and filename while exporting multiple pages', async () => {
-    const pageResponse = { items: [usageLog], total: 2001, pages: 3 }
-    query.mockResolvedValue(pageResponse)
+  it('propagates selected date range into async export dialog without triggering browser page-loop queries', async () => {
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true, usage_export_user_enabled: true }
+    query.mockResolvedValue({ items: [usageLog], total: 2001, pages: 3 })
     const wrapper = mountUsageView()
     await flushPromises()
 
@@ -537,146 +473,15 @@ describe('user UsageView tooltip', () => {
     datePicker.vm.$emit('change', { startDate: '2026-03-01', endDate: '2026-03-08', preset: null })
     await flushPromises()
 
-    let resolveFirstPage!: (value: typeof pageResponse) => void
-    const firstPage = new Promise<typeof pageResponse>((resolve) => { resolveFirstPage = resolve })
     query.mockClear()
-    query.mockImplementation((params, options) =>
-      !options && params.page === 1 ? firstPage : Promise.resolve(pageResponse)
-    )
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export')
-    window.URL.revokeObjectURL = vi.fn()
-    let filename = ''
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      filename = this.download
-    })
-
-    try {
-      await wrapper.findAll('button').find((button) => button.text() === 'Export CSV')!.trigger('click')
-      const initialParams = { ...query.mock.calls[0][0] }
-      expect(initialParams).toMatchObject({
-        page: 1, page_size: 1000, start_date: '2026-03-01', end_date: '2026-03-08',
-        sort_by: 'created_at', sort_order: 'desc',
-      })
-
-      const keySelect = wrapper.findAllComponents(Select).find((select) =>
-        select.props('options').some((option: SelectOption) => option.label === 'All API Keys')
-      )!
-      keySelect.vm.$emit('update:modelValue', 1)
-      keySelect.vm.$emit('change', 1)
-      datePicker.vm.$emit('change', { startDate: '2026-04-01', endDate: '2026-04-08', preset: null })
-      wrapper.findComponent(UsageTable).vm.$emit('sort', 'actual_cost', 'asc')
-      await flushPromises()
-      expect(query).toHaveBeenCalledWith(expect.objectContaining({
-        api_key_id: 1, start_date: '2026-04-01', end_date: '2026-04-08',
-        sort_by: 'actual_cost', sort_order: 'asc',
-      }), expect.anything())
-
-      resolveFirstPage(pageResponse)
-      await flushPromises()
-
-      const exportCalls = query.mock.calls.filter((call) => call.length === 1)
-      expect.soft(exportCalls).toEqual([[initialParams], [{ ...initialParams, page: 2 }], [{ ...initialParams, page: 3 }]])
-      expect.soft(filename).toBe('usage_2026-03-01_to_2026-03-08.csv')
-      expect(showSuccess).toHaveBeenCalledWith('Export success')
-      expect(showError).not.toHaveBeenCalled()
-    } finally {
-      window.URL.createObjectURL = originalCreateObjectURL
-      window.URL.revokeObjectURL = originalRevokeObjectURL
-      clickSpy.mockRestore()
-      wrapper.unmount()
-    }
-  })
-
-  it('exports historical image rows with image billing mode derived from image_count', async () => {
-    const exportedLogs = [
-      {
-        request_id: 'req-user-export-legacy-image',
-        actual_cost: 0.2,
-        total_cost: 0.2,
-        rate_multiplier: 1,
-        service_tier: null,
-        input_cost: 0,
-        output_cost: 0,
-        cache_creation_cost: 0,
-        cache_read_cost: 0,
-        input_tokens: 0,
-        output_tokens: 0,
-        cache_creation_tokens: 0,
-        cache_read_tokens: 0,
-        cache_creation_5m_tokens: 0,
-        cache_creation_1h_tokens: 0,
-        image_count: 1,
-        image_size: null,
-        billing_mode: null,
-        first_token_ms: null,
-        duration_ms: 345,
-        created_at: '2026-03-08T00:00:00Z',
-        model: 'gpt-image-2',
-        reasoning_effort: null,
-        api_key: { name: 'demo-key' },
-      },
-    ]
-
-    query.mockResolvedValue({
-      items: exportedLogs,
-      total: 1,
-      pages: 1,
-    })
-    getStats.mockResolvedValue({
-      total_requests: 1,
-      total_tokens: 0,
-      total_cost: 0.2,
-      avg_duration_ms: 1,
-    })
-    list.mockResolvedValue({ items: [] })
-
-    let exportedBlob: Blob | null = null
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
-      exportedBlob = blob as Blob
-      return 'blob:usage-export'
-    }) as typeof window.URL.createObjectURL
-    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-
-    const wrapper = mount(UsageView, {
-      global: {
-        stubs: {
-          AppLayout: AppLayoutStub,
-          TablePageLayout: TablePageLayoutStub,
-          Pagination: true,
-          EmptyState: true,
-          Select: true,
-          DateRangePicker: true,
-          DataTable: DataTableStub,
-          Icon: true,
-          Teleport: true,
-        },
-      },
-    })
-
+    await wrapper.find('[data-test="user-export-usage-btn"]').trigger('click')
     await flushPromises()
 
-    const setupState = (wrapper.vm as any).$?.setupState
-    await setupState.exportToCSV()
-
-    expect(exportedBlob).not.toBeNull()
-    const csv = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result))
-      reader.onerror = () => reject(reader.error)
-      reader.readAsText(exportedBlob as Blob)
-    })
-    expect(csv).toContain('Billing Mode')
-    expect(csv).toContain('Image')
-    expect(csv).not.toContain(',Token,0,0,0,0,')
-
-    window.URL.createObjectURL = originalCreateObjectURL
-    window.URL.revokeObjectURL = originalRevokeObjectURL
-    clickSpy.mockRestore()
+    // 点击导出按钮只打开异步导出中心弹窗，绝不发前端死循环重查询
+    expect(query).not.toHaveBeenCalled()
+    expect((wrapper.vm as any).exportDialogVisible).toBe(true)
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
+    wrapper.unmount()
   })
 
   it('does not display a 2K fallback for historical image rows with missing size', async () => {
@@ -1068,263 +873,36 @@ describe('UsageView API key pagination', () => {
     expect(getDashboardModels).toHaveBeenCalledWith(expect.objectContaining({ native_compaction_v2: null }))
   })
 
-  it('exports csv with current filters and without admin-only fields', async () => {
+  it('hides the export button by default until admin enables usage_export_user_enabled, then opens UsageExportDialog with active filters', async () => {
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
+    const hiddenWrapper = mountUsageView()
+    await flushPromises()
+    expect(hiddenWrapper.find('[data-test="user-export-usage-btn"]').exists()).toBe(false)
+    hiddenWrapper.unmount()
+
+    appStoreState.cachedPublicSettings = {
+      allow_user_view_error_requests: true,
+      usage_export_user_enabled: true,
+    }
     const wrapper = mountUsageView()
     await flushPromises()
     ;(wrapper.vm as any).filters.native_compaction_v2 = true
+    ;(wrapper.vm as any).filters.billing_mode = 'image'
+    query.mockClear()
 
-    let exportedBlob: Blob | null = null
-    let csvContent = ''
-    const OriginalBlob = globalThis.Blob
-    vi.stubGlobal('Blob', vi.fn((parts: BlobPart[], options?: BlobPropertyBag) => {
-      csvContent = parts.map((part) => String(part)).join('')
-      return new OriginalBlob(parts, options)
-    }))
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
-      exportedBlob = blob as Blob
-      return 'blob:usage-export'
-    }) as typeof window.URL.createObjectURL
-    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const exportBtn = wrapper.find('[data-test="user-export-usage-btn"]')
+    expect(exportBtn.exists()).toBe(true)
+    await exportBtn.trigger('click')
+    await flushPromises()
 
-    await (wrapper.vm as any).exportToCSV()
-
-    expect(exportedBlob).not.toBeNull()
-    expect(query).toHaveBeenCalledWith(expect.objectContaining({
-      page_size: 1000,
-      sort_by: 'created_at',
-      sort_order: 'desc',
+    expect((wrapper.vm as any).exportDialogVisible).toBe(true)
+    expect((wrapper.vm as any).exportFilterPayload).toMatchObject({
       native_compaction_v2: true,
-    }))
-    expect(clickSpy).toHaveBeenCalled()
-    expect(showSuccess).toHaveBeenCalled()
-    expect(csvContent.startsWith('\uFEFF')).toBe(true)
-    expect(csvContent.slice(1)).toBe([
-      'Time,API Key Name,Model,Reasoning Effort,Inbound Endpoint,IP Address,Type,Billing Mode,Input Tokens,Output Tokens,Cache Read Tokens,Cache Creation Tokens,Rate Multiplier,Billed Cost,Original Cost,First Response (ms),First Event (ms),First Token (ms),Duration (ms)',
-      '2026-03-08T00:00:00Z,demo-key,gpt-5.4,"\'-",,203.0.113.10,Sync,Token,4057,101,278272,4,1,0.09288300,0.09288300,,,12,345',
-    ].join('\n'))
-    expect(csvContent).toContain('IP Address')
-    expect(csvContent).toContain('203.0.113.10')
-    expect(csvContent).toContain('Billed Cost')
-    expect(csvContent).toContain('Original Cost')
-    expect(csvContent).not.toContain('Upstream Endpoint')
-    expect(csvContent).not.toContain('account_cost')
-    expect(csvContent).not.toContain('account_rate_multiplier')
-
-    window.URL.createObjectURL = originalCreateObjectURL
-    window.URL.revokeObjectURL = originalRevokeObjectURL
-    vi.unstubAllGlobals()
-    clickSpy.mockRestore()
-  })
-
-  it('keeps formula-injection protection for dangerous exported values', async () => {
-    query.mockResolvedValue({
-      items: [{ ...usageLog, api_key: { name: '-1+1' } }],
-      total: 1,
-      pages: 1,
+      billing_mode: 'image',
     })
-    const wrapper = mountUsageView()
-    await flushPromises()
-
-    let csvContent = ''
-    const OriginalBlob = globalThis.Blob
-    vi.stubGlobal('Blob', vi.fn((parts: BlobPart[], options?: BlobPropertyBag) => {
-      csvContent = parts.map((part) => String(part)).join('')
-      return new OriginalBlob(parts, options)
-    }))
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export') as typeof window.URL.createObjectURL
-    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-
-    await (wrapper.vm as any).exportToCSV()
-
-    expect(csvContent).toContain('"\'-1+1"')
-    expect(csvContent).toContain('"\'-"')
-    expect(showSuccess).toHaveBeenCalled()
-
-    window.URL.createObjectURL = originalCreateObjectURL
-    window.URL.revokeObjectURL = originalRevokeObjectURL
-    vi.unstubAllGlobals()
-    clickSpy.mockRestore()
+    expect(query).not.toHaveBeenCalled()
+    appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
     wrapper.unmount()
-  })
-
-  it('keeps the initial filters, sort, and filename while exporting multiple pages', async () => {
-    const pageResponse = { items: [usageLog], total: 1001, pages: 2 }
-    query.mockResolvedValue(pageResponse)
-    const wrapper = mountUsageView()
-    await flushPromises()
-
-    const datePicker = wrapper.findComponent(DateRangePicker)
-    datePicker.vm.$emit('change', { startDate: '2026-03-01', endDate: '2026-03-08', preset: null })
-    await flushPromises()
-
-    let resolveFirstPage!: (value: typeof pageResponse) => void
-    const firstPage = new Promise<typeof pageResponse>((resolve) => { resolveFirstPage = resolve })
-    query.mockClear()
-    query.mockImplementation((params, options) =>
-      !options && params.page === 1 ? firstPage : Promise.resolve(pageResponse)
-    )
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export')
-    window.URL.revokeObjectURL = vi.fn()
-    let filename = ''
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
-      filename = this.download
-    })
-
-    try {
-      await wrapper.findAll('button').find((button) => button.text() === 'Export CSV')!.trigger('click')
-      const initialParams = { ...query.mock.calls[0][0] }
-      expect(initialParams).toMatchObject({
-        page: 1, page_size: 1000, start_date: '2026-03-01', end_date: '2026-03-08',
-        sort_by: 'created_at', sort_order: 'desc',
-      })
-
-      const keySelect = wrapper.findAllComponents(Select).find((select) =>
-        select.props('options').some((option: SelectOption) => option.label === 'All API Keys')
-      )!
-      keySelect.vm.$emit('update:modelValue', 1)
-      keySelect.vm.$emit('change', 1)
-      datePicker.vm.$emit('change', { startDate: '2026-04-01', endDate: '2026-04-08', preset: null })
-      wrapper.findComponent(UsageTable).vm.$emit('sort', 'actual_cost', 'asc')
-      await flushPromises()
-      expect(query).toHaveBeenCalledWith(expect.objectContaining({
-        api_key_id: 1, start_date: '2026-04-01', end_date: '2026-04-08',
-        sort_by: 'actual_cost', sort_order: 'asc',
-      }), expect.anything())
-
-      resolveFirstPage(pageResponse)
-      await flushPromises()
-
-      const exportCalls = query.mock.calls.filter((call) => call.length === 1)
-      expect.soft(exportCalls).toEqual([[initialParams], [{ ...initialParams, page: 2 }]])
-      expect.soft(filename).toBe('usage_2026-03-01_to_2026-03-08.csv')
-      expect(showSuccess).toHaveBeenCalledWith('Export success')
-      expect(showError).not.toHaveBeenCalled()
-    } finally {
-      window.URL.createObjectURL = originalCreateObjectURL
-      window.URL.revokeObjectURL = originalRevokeObjectURL
-      clickSpy.mockRestore()
-      wrapper.unmount()
-    }
-  })
-
-  it('waits for Retry-After and retries the same page when export is rate limited', async () => {
-    const wrapper = mountUsageView()
-    await flushPromises()
-    query.mockClear()
-    query.mockRejectedValueOnce({ status: 429, code: 'RATE_LIMITED', retry_after_seconds: 2 })
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export') as typeof window.URL.createObjectURL
-    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    vi.useFakeTimers()
-
-    try {
-      const exporting = (wrapper.vm as any).exportToCSV()
-      await vi.advanceTimersByTimeAsync(1999)
-      expect(query).toHaveBeenCalledTimes(1)
-      expect(showInfo).toHaveBeenCalledWith('Rate limited')
-
-      await vi.advanceTimersByTimeAsync(1)
-      await exporting
-      expect(query).toHaveBeenCalledTimes(2)
-      expect(query.mock.calls[1]).toEqual(query.mock.calls[0])
-      expect(clickSpy).toHaveBeenCalled()
-      expect(showSuccess).toHaveBeenCalledWith('Export success')
-      expect(showError).not.toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-      window.URL.createObjectURL = originalCreateObjectURL
-      window.URL.revokeObjectURL = originalRevokeObjectURL
-      clickSpy.mockRestore()
-      wrapper.unmount()
-    }
-  })
-
-  it('fails the export after repeated rate limiting', async () => {
-    const wrapper = mountUsageView()
-    await flushPromises()
-    query.mockClear()
-    query.mockRejectedValue({ status: 429, code: 'RATE_LIMITED', retry_after_seconds: 1 })
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    vi.useFakeTimers()
-
-    try {
-      const exporting = (wrapper.vm as any).exportToCSV()
-      await vi.advanceTimersByTimeAsync(3000)
-      await exporting
-      expect(query).toHaveBeenCalledTimes(4)
-      expect(clickSpy).not.toHaveBeenCalled()
-      expect(showError).toHaveBeenCalledWith('Export failed')
-      expect((wrapper.vm as any).exporting).toBe(false)
-    } finally {
-      vi.useRealTimers()
-      vi.mocked(console.error).mockRestore()
-      clickSpy.mockRestore()
-      wrapper.unmount()
-    }
-  })
-
-  it('exports historical image rows with image billing mode derived from image_count', async () => {
-    query.mockResolvedValue({
-      items: [
-        {
-          ...usageLog,
-          request_id: 'req-user-export-legacy-image',
-          actual_cost: 0.2,
-          total_cost: 0.2,
-          input_cost: 0,
-          output_cost: 0,
-          cache_creation_cost: 0,
-          cache_read_cost: 0,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_creation_tokens: 0,
-          cache_read_tokens: 0,
-          image_count: 1,
-          model: 'gpt-image-2',
-          billing_mode: null,
-          ip_address: null,
-        },
-      ],
-      total: 1,
-      pages: 1,
-    })
-
-    const wrapper = mountUsageView()
-    await flushPromises()
-
-    let csvContent = ''
-    const OriginalBlob = globalThis.Blob
-    vi.stubGlobal('Blob', vi.fn((parts: BlobPart[], options?: BlobPropertyBag) => {
-      csvContent = parts.map((part) => String(part)).join('')
-      return new OriginalBlob(parts, options)
-    }))
-    const originalCreateObjectURL = window.URL.createObjectURL
-    const originalRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export') as typeof window.URL.createObjectURL
-    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
-    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-
-    await (wrapper.vm as any).exportToCSV()
-
-    expect(csvContent).toContain('Billing Mode')
-    expect(csvContent).toContain('Image')
-    expect(csvContent).not.toContain(',Token,0,0,0,0,')
-
-    window.URL.createObjectURL = originalCreateObjectURL
-    window.URL.revokeObjectURL = originalRevokeObjectURL
-    vi.unstubAllGlobals()
-    clickSpy.mockRestore()
   })
 })
 

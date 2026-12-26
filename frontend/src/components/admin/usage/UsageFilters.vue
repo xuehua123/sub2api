@@ -208,7 +208,7 @@
             {{ t('admin.usage.cleanup.button') }}
           </button>
           <button type="button" @click="$emit('export')" :disabled="exporting || entitlementIDInvalid" class="btn btn-primary">
-            {{ t('usage.exportExcel') }}
+            {{ t('usage.exportCenter.button') }}
           </button>
         </template>
       </div>

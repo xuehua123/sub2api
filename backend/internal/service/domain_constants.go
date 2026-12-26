@@ -859,3 +859,8 @@ const (
 // SettingKeyAllowUserViewErrorRequests controls whether end users can view
 // their own failed requests on the usage page. Default false (opt-in).
 const SettingKeyAllowUserViewErrorRequests = "allow_user_view_error_requests"
+
+// SettingKeyUsageExportUserEnabled controls whether regular users can access
+// async usage export (summary & detail). Admins can always export regardless.
+// Default false (opt-in).
+const SettingKeyUsageExportUserEnabled = "usage_export_user_enabled"

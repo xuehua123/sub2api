@@ -100,6 +100,7 @@ type Config struct {
 	Dashboard               DashboardCacheConfig          `mapstructure:"dashboard_cache"`
 	DashboardAgg            DashboardAggregationConfig    `mapstructure:"dashboard_aggregation"`
 	UsageCleanup            UsageCleanupConfig            `mapstructure:"usage_cleanup"`
+	UsageExport             UsageExportConfig             `mapstructure:"usage_export"`
 	Concurrency             ConcurrencyConfig             `mapstructure:"concurrency"`
 	TokenRefresh            TokenRefreshConfig            `mapstructure:"token_refresh"`
 	SimpleMode              SimpleModeConfig              `mapstructure:"simple_mode" yaml:"simple_mode"`
@@ -1943,6 +1944,98 @@ type UsageCleanupConfig struct {
 	TaskTimeoutSeconds int `mapstructure:"task_timeout_seconds"`
 }
 
+// UsageExportReadDBConfig 配置导出任务专用的独立只读数据库连接（例如法国容灾只读从库）。
+// 独立建连且与主库解耦：配置错误或从库维护时绝不阻塞主站启动，也不影响核心网关转发。
+type UsageExportReadDBConfig struct {
+	Host                    string `mapstructure:"host"`
+	Port                    int    `mapstructure:"port"`
+	User                    string `mapstructure:"user"`
+	Password                string `mapstructure:"password"`
+	DBName                  string `mapstructure:"dbname"`
+	SSLMode                 string `mapstructure:"sslmode"`
+	MaxOpenConns            int    `mapstructure:"max_open_conns"`
+	MaxIdleConns            int    `mapstructure:"max_idle_conns"`
+	StatementTimeoutSeconds int    `mapstructure:"statement_timeout_seconds"`
+	// FallbackToPrimary: 当配置了独立只读库但只读库暂时不可用时，是否允许回退到主库。
+	// 生产环境应保持 false，死守主库零重查询压力红线；未配置 Host 时（开发/单机环境）自动走主库。
+	FallbackToPrimary bool `mapstructure:"fallback_to_primary"`
+}
+
+func (c *UsageExportReadDBConfig) IsConfigured() bool {
+	return c != nil && strings.TrimSpace(c.Host) != ""
+}
+
+func quoteLibPQValue(v string) string {
+	escaped := strings.ReplaceAll(v, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `'`, `\'`)
+	return "'" + escaped + "'"
+}
+
+func (c *UsageExportReadDBConfig) DSN() string {
+	port := c.Port
+	if port <= 0 {
+		port = 5432
+	}
+	sslMode := strings.TrimSpace(c.SSLMode)
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	dbname := strings.TrimSpace(c.DBName)
+	if dbname == "" {
+		dbname = "sub2api"
+	}
+	user := strings.TrimSpace(c.User)
+	if user == "" {
+		user = "sub2api_export_ro"
+	}
+	parts := []string{
+		fmt.Sprintf("host=%s", quoteLibPQValue(strings.TrimSpace(c.Host))),
+		fmt.Sprintf("port=%d", port),
+		fmt.Sprintf("user=%s", quoteLibPQValue(user)),
+		fmt.Sprintf("dbname=%s", quoteLibPQValue(dbname)),
+		fmt.Sprintf("sslmode=%s", quoteLibPQValue(sslMode)),
+		"connect_timeout=5",
+		"application_name=sub2api_usage_export",
+		"default_transaction_read_only=on",
+	}
+	if c.Password != "" {
+		parts = append(parts, fmt.Sprintf("password=%s", quoteLibPQValue(c.Password)))
+	}
+	if c.StatementTimeoutSeconds > 0 {
+		parts = append(parts, fmt.Sprintf("statement_timeout=%d", c.StatementTimeoutSeconds*1000))
+	}
+	return strings.Join(parts, " ")
+}
+
+// UsageExportConfig 配置使用记录异步导出任务系统（快慢双车道、流式自动分卷 ZIP、从库分流）。
+type UsageExportConfig struct {
+	Enabled                 bool                    `mapstructure:"enabled"`
+	FastLaneConcurrency     int                     `mapstructure:"fast_lane_concurrency"`
+	SlowLaneConcurrency     int                     `mapstructure:"slow_lane_concurrency"`
+	SlowLaneRowThreshold    int64                   `mapstructure:"slow_lane_row_threshold"`
+	ZipSplitRows            int64                   `mapstructure:"zip_split_rows"`
+	AutoZipRowThreshold     int64                   `mapstructure:"auto_zip_row_threshold"`
+	BatchSize               int                     `mapstructure:"batch_size"`
+	BatchSleepMs            int                     `mapstructure:"batch_sleep_ms"`
+	WorkerIntervalSeconds   int                     `mapstructure:"worker_interval_seconds"`
+	TaskTimeoutSeconds      int                     `mapstructure:"task_timeout_seconds"`
+	StaleRunningSeconds     int64                   `mapstructure:"stale_running_seconds"`
+	UserDetailMaxRangeDays  int                     `mapstructure:"user_detail_max_range_days"`
+	UserSummaryMaxRangeDays int                     `mapstructure:"user_summary_max_range_days"`
+	AdminDetailMaxRangeDays int                     `mapstructure:"admin_detail_max_range_days"`
+	AdminSummaryMaxRangeDays int                    `mapstructure:"admin_summary_max_range_days"`
+	UserMaxRows             int64                   `mapstructure:"user_max_rows"`
+	AdminMaxRows            int64                   `mapstructure:"admin_max_rows"`
+	UserHourlyLimit         int                     `mapstructure:"user_hourly_limit"`
+	FileTTLHours            int                     `mapstructure:"file_ttl_hours"`
+	MaxLocalStorageGB       int                     `mapstructure:"max_local_storage_gb"`
+	DownloadRateLimitMBps   int                     `mapstructure:"download_rate_limit_mbps"`
+	StorageDir              string                  `mapstructure:"storage_dir"`
+	UseS3IfConfigured       bool                    `mapstructure:"use_s3_if_configured"`
+	S3Prefix                string                  `mapstructure:"s3_prefix"`
+	ReadDB                  UsageExportReadDBConfig `mapstructure:"read_db"`
+}
+
 func NormalizeRunMode(value string) string {
 	normalized := strings.ToLower(strings.TrimSpace(value))
 	switch normalized {
@@ -2597,6 +2690,42 @@ func setDefaults() {
 	viper.SetDefault("usage_cleanup.batch_size", 5000)
 	viper.SetDefault("usage_cleanup.worker_interval_seconds", 10)
 	viper.SetDefault("usage_cleanup.task_timeout_seconds", 1800)
+
+	// Usage async export task (fast/slow dual lanes, auto-split zip, optional read replica)
+	viper.SetDefault("usage_export.enabled", true)
+	viper.SetDefault("usage_export.fast_lane_concurrency", 3)
+	viper.SetDefault("usage_export.slow_lane_concurrency", 1)
+	viper.SetDefault("usage_export.slow_lane_row_threshold", 100000)
+	viper.SetDefault("usage_export.zip_split_rows", 500000)
+	viper.SetDefault("usage_export.auto_zip_row_threshold", 100000)
+	viper.SetDefault("usage_export.batch_size", 10000)
+	viper.SetDefault("usage_export.batch_sleep_ms", 20)
+	viper.SetDefault("usage_export.worker_interval_seconds", 2)
+	viper.SetDefault("usage_export.task_timeout_seconds", 1800)
+	viper.SetDefault("usage_export.stale_running_seconds", 120)
+	viper.SetDefault("usage_export.user_detail_max_range_days", 31)
+	viper.SetDefault("usage_export.user_summary_max_range_days", 90)
+	viper.SetDefault("usage_export.admin_detail_max_range_days", 31)
+	viper.SetDefault("usage_export.admin_summary_max_range_days", 180)
+	viper.SetDefault("usage_export.user_max_rows", 5000000)
+	viper.SetDefault("usage_export.admin_max_rows", 5000000)
+	viper.SetDefault("usage_export.user_hourly_limit", 6)
+	viper.SetDefault("usage_export.file_ttl_hours", 24)
+	viper.SetDefault("usage_export.max_local_storage_gb", 20)
+	viper.SetDefault("usage_export.download_rate_limit_mbps", 10)
+	viper.SetDefault("usage_export.storage_dir", "/app/data/exports")
+	viper.SetDefault("usage_export.use_s3_if_configured", false)
+	viper.SetDefault("usage_export.s3_prefix", "usage-exports/")
+	viper.SetDefault("usage_export.read_db.host", "")
+	viper.SetDefault("usage_export.read_db.port", 5432)
+	viper.SetDefault("usage_export.read_db.user", "sub2api_export_ro")
+	viper.SetDefault("usage_export.read_db.password", "")
+	viper.SetDefault("usage_export.read_db.dbname", "sub2api")
+	viper.SetDefault("usage_export.read_db.sslmode", "disable")
+	viper.SetDefault("usage_export.read_db.max_open_conns", 4)
+	viper.SetDefault("usage_export.read_db.max_idle_conns", 2)
+	viper.SetDefault("usage_export.read_db.statement_timeout_seconds", 15)
+	viper.SetDefault("usage_export.read_db.fallback_to_primary", false)
 
 	// Idempotency
 	viper.SetDefault("idempotency.observe_only", true)
@@ -3563,6 +3692,33 @@ func (c *Config) Validate() error {
 		}
 		if c.UsageCleanup.TaskTimeoutSeconds < 0 {
 			return fmt.Errorf("usage_cleanup.task_timeout_seconds must be non-negative")
+		}
+	}
+	if c.UsageExport.Enabled {
+		if c.UsageExport.FastLaneConcurrency <= 0 {
+			return fmt.Errorf("usage_export.fast_lane_concurrency must be positive")
+		}
+		if c.UsageExport.SlowLaneConcurrency <= 0 {
+			return fmt.Errorf("usage_export.slow_lane_concurrency must be positive")
+		}
+		if c.UsageExport.BatchSize <= 0 {
+			return fmt.Errorf("usage_export.batch_size must be positive")
+		}
+		if c.UsageExport.ZipSplitRows <= 0 {
+			return fmt.Errorf("usage_export.zip_split_rows must be positive")
+		}
+		if c.UsageExport.UserDetailMaxRangeDays <= 0 || c.UsageExport.UserSummaryMaxRangeDays <= 0 ||
+			c.UsageExport.AdminDetailMaxRangeDays <= 0 || c.UsageExport.AdminSummaryMaxRangeDays <= 0 {
+			return fmt.Errorf("usage_export max_range_days must be positive")
+		}
+		if c.UsageExport.UserMaxRows <= 0 || c.UsageExport.AdminMaxRows <= 0 {
+			return fmt.Errorf("usage_export max_rows must be positive")
+		}
+		if c.UsageExport.FileTTLHours <= 0 {
+			return fmt.Errorf("usage_export.file_ttl_hours must be positive")
+		}
+		if c.UsageExport.TaskTimeoutSeconds <= 0 {
+			return fmt.Errorf("usage_export.task_timeout_seconds must be positive")
 		}
 	}
 	if c.Idempotency.DefaultTTLSeconds <= 0 {

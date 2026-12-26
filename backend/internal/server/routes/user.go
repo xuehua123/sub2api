@@ -17,6 +17,11 @@ func RegisterUserRoutes(
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
 ) {
+	// 导出文件短时 HMAC 能力直链（2 分钟有效、绑定 taskID + scope + userID），支持浏览器原生流式下载
+	if h.UsageExport != nil {
+		v1.GET("/usage-export-files/:id", h.UsageExport.DownloadSignedFile)
+	}
+
 	authenticated := v1.Group("")
 	authenticated.Use(gin.HandlerFunc(jwtAuth))
 	authenticated.Use(middleware.BackendModeUserGuard(settingService))
@@ -120,6 +125,18 @@ func RegisterUserRoutes(
 			usage.GET("/dashboard/models", h.Usage.DashboardModels)
 			usage.GET("/dashboard/snapshot-v2", h.Usage.DashboardSnapshotV2)
 			usage.POST("/dashboard/api-keys-usage", h.Usage.DashboardAPIKeysUsage)
+		}
+
+		// 使用记录异步导出任务（不挂 Heavy() 重查询限流，内部自带单用户并发与小时频控）
+		if h.UsageExport != nil {
+			usageExports := authenticated.Group("/usage/export-tasks")
+			{
+				usageExports.POST("", h.UsageExport.CreateTask)
+				usageExports.GET("", h.UsageExport.ListTasks)
+				usageExports.POST("/:id/cancel", h.UsageExport.CancelTask)
+				usageExports.POST("/:id/download-url", h.UsageExport.CreateDownloadURL)
+				usageExports.GET("/:id/download", h.UsageExport.Download)
+			}
 		}
 
 		// 公告（用户可见）

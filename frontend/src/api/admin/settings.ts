@@ -836,6 +836,9 @@ export interface SystemSettings {
 
   // Allow user view error requests
   allow_user_view_error_requests: boolean;
+
+  // Allow regular users to use async usage export (admins can always export; default false)
+  usage_export_user_enabled: boolean;
 }
 
 export interface UpdateSettingsRequest {
@@ -1193,6 +1196,7 @@ export interface UpdateSettingsRequest {
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
   allow_user_view_error_requests?: boolean;
+  usage_export_user_enabled?: boolean;
 }
 
 /**

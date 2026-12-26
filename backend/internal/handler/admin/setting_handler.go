@@ -445,6 +445,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 		AccountSchedulingThresholds: settings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:  settings.AllowUserViewErrorRequests,
+		UsageExportUserEnabled:      settings.UsageExportUserEnabled,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)
