@@ -37,7 +37,7 @@ func newStubExportFileStore(t *testing.T) *stubExportFileStore {
 	}
 }
 
-func (s *stubExportFileStore) Driver() string               { return s.driver }
+func (s *stubExportFileStore) Driver() string                   { return s.driver }
 func (s *stubExportFileStore) CheckQuota(context.Context) error { return s.quota }
 func (s *stubExportFileStore) CreateTempFile(prefix string) (string, error) {
 	f, err := os.CreateTemp(s.dir, prefix+"-*.tmp")
@@ -211,13 +211,13 @@ func (r *stubExportRepo) ListExpiredSucceededTasks(context.Context, time.Time, i
 func (r *stubExportRepo) MarkTaskExpired(context.Context, int64) error { return nil }
 
 type stubExportReader struct {
-	readSource      string
-	readSourceErr   error
-	estimatedRows   int64
-	detailBatches   [][]UsageExportDetailRow
-	detailCalls     int
-	summaryFn       func(sliceStart, sliceEnd time.Time) ([]UsageExportSummaryRow, error)
-	dicts           *UsageExportDictionaries
+	readSource    string
+	readSourceErr error
+	estimatedRows int64
+	detailBatches [][]UsageExportDetailRow
+	detailCalls   int
+	summaryFn     func(sliceStart, sliceEnd time.Time) ([]UsageExportSummaryRow, error)
+	dicts         *UsageExportDictionaries
 }
 
 func (r *stubExportReader) ResolveReadSource(context.Context) (string, error) {
@@ -424,7 +424,7 @@ func TestUsageExportService_SummaryAdaptiveSliceSplitOnRecoveryConflict(t *testi
 	cfg := &config.Config{
 		JWT: config.JWTConfig{Secret: "test-secret"},
 		UsageExport: config.UsageExportConfig{
-			Enabled:     true,
+			Enabled:      true,
 			BatchSleepMs: 1,
 		},
 	}

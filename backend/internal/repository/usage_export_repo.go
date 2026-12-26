@@ -104,17 +104,17 @@ const usageExportTaskAliasedSelectColumns = `
 
 func scanUsageExportTask(scanner interface{ Scan(dest ...any) error }) (*service.UsageExportTask, error) {
 	var (
-		task          service.UsageExportTask
-		filtersJSON   []byte
-		groupByJSON   []byte
-		fileKey       sql.NullString
-		fileName      sql.NullString
-		errMsg        sql.NullString
-		canceledBy    sql.NullInt64
-		canceledAt    sql.NullTime
-		startedAt     sql.NullTime
-		finishedAt    sql.NullTime
-		expiresAt     sql.NullTime
+		task        service.UsageExportTask
+		filtersJSON []byte
+		groupByJSON []byte
+		fileKey     sql.NullString
+		fileName    sql.NullString
+		errMsg      sql.NullString
+		canceledBy  sql.NullInt64
+		canceledAt  sql.NullTime
+		startedAt   sql.NullTime
+		finishedAt  sql.NullTime
+		expiresAt   sql.NullTime
 	)
 	if err := scanner.Scan(
 		&task.ID,

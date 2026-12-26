@@ -95,7 +95,7 @@ type handlerTestExportStore struct {
 	content []byte
 }
 
-func (s handlerTestExportStore) Driver() string               { return service.UsageExportStorageLocal }
+func (s handlerTestExportStore) Driver() string                   { return service.UsageExportStorageLocal }
 func (s handlerTestExportStore) CheckQuota(context.Context) error { return nil }
 func (s handlerTestExportStore) CreateTempFile(string) (string, error) {
 	return "", nil

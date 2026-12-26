@@ -2009,31 +2009,31 @@ func (c *UsageExportReadDBConfig) DSN() string {
 
 // UsageExportConfig 配置使用记录异步导出任务系统（快慢双车道、流式自动分卷 ZIP、从库分流）。
 type UsageExportConfig struct {
-	Enabled                 bool                    `mapstructure:"enabled"`
-	FastLaneConcurrency     int                     `mapstructure:"fast_lane_concurrency"`
-	SlowLaneConcurrency     int                     `mapstructure:"slow_lane_concurrency"`
-	SlowLaneRowThreshold    int64                   `mapstructure:"slow_lane_row_threshold"`
-	ZipSplitRows            int64                   `mapstructure:"zip_split_rows"`
-	AutoZipRowThreshold     int64                   `mapstructure:"auto_zip_row_threshold"`
-	BatchSize               int                     `mapstructure:"batch_size"`
-	BatchSleepMs            int                     `mapstructure:"batch_sleep_ms"`
-	WorkerIntervalSeconds   int                     `mapstructure:"worker_interval_seconds"`
-	TaskTimeoutSeconds      int                     `mapstructure:"task_timeout_seconds"`
-	StaleRunningSeconds     int64                   `mapstructure:"stale_running_seconds"`
-	UserDetailMaxRangeDays  int                     `mapstructure:"user_detail_max_range_days"`
-	UserSummaryMaxRangeDays int                     `mapstructure:"user_summary_max_range_days"`
-	AdminDetailMaxRangeDays int                     `mapstructure:"admin_detail_max_range_days"`
-	AdminSummaryMaxRangeDays int                    `mapstructure:"admin_summary_max_range_days"`
-	UserMaxRows             int64                   `mapstructure:"user_max_rows"`
-	AdminMaxRows            int64                   `mapstructure:"admin_max_rows"`
-	UserHourlyLimit         int                     `mapstructure:"user_hourly_limit"`
-	FileTTLHours            int                     `mapstructure:"file_ttl_hours"`
-	MaxLocalStorageGB       int                     `mapstructure:"max_local_storage_gb"`
-	DownloadRateLimitMBps   int                     `mapstructure:"download_rate_limit_mbps"`
-	StorageDir              string                  `mapstructure:"storage_dir"`
-	UseS3IfConfigured       bool                    `mapstructure:"use_s3_if_configured"`
-	S3Prefix                string                  `mapstructure:"s3_prefix"`
-	ReadDB                  UsageExportReadDBConfig `mapstructure:"read_db"`
+	Enabled                  bool                    `mapstructure:"enabled"`
+	FastLaneConcurrency      int                     `mapstructure:"fast_lane_concurrency"`
+	SlowLaneConcurrency      int                     `mapstructure:"slow_lane_concurrency"`
+	SlowLaneRowThreshold     int64                   `mapstructure:"slow_lane_row_threshold"`
+	ZipSplitRows             int64                   `mapstructure:"zip_split_rows"`
+	AutoZipRowThreshold      int64                   `mapstructure:"auto_zip_row_threshold"`
+	BatchSize                int                     `mapstructure:"batch_size"`
+	BatchSleepMs             int                     `mapstructure:"batch_sleep_ms"`
+	WorkerIntervalSeconds    int                     `mapstructure:"worker_interval_seconds"`
+	TaskTimeoutSeconds       int                     `mapstructure:"task_timeout_seconds"`
+	StaleRunningSeconds      int64                   `mapstructure:"stale_running_seconds"`
+	UserDetailMaxRangeDays   int                     `mapstructure:"user_detail_max_range_days"`
+	UserSummaryMaxRangeDays  int                     `mapstructure:"user_summary_max_range_days"`
+	AdminDetailMaxRangeDays  int                     `mapstructure:"admin_detail_max_range_days"`
+	AdminSummaryMaxRangeDays int                     `mapstructure:"admin_summary_max_range_days"`
+	UserMaxRows              int64                   `mapstructure:"user_max_rows"`
+	AdminMaxRows             int64                   `mapstructure:"admin_max_rows"`
+	UserHourlyLimit          int                     `mapstructure:"user_hourly_limit"`
+	FileTTLHours             int                     `mapstructure:"file_ttl_hours"`
+	MaxLocalStorageGB        int                     `mapstructure:"max_local_storage_gb"`
+	DownloadRateLimitMBps    int                     `mapstructure:"download_rate_limit_mbps"`
+	StorageDir               string                  `mapstructure:"storage_dir"`
+	UseS3IfConfigured        bool                    `mapstructure:"use_s3_if_configured"`
+	S3Prefix                 string                  `mapstructure:"s3_prefix"`
+	ReadDB                   UsageExportReadDBConfig `mapstructure:"read_db"`
 }
 
 func NormalizeRunMode(value string) string {
