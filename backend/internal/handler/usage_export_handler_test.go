@@ -296,6 +296,13 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	r.ServeHTTP(rec3, req3)
 	require.Equal(t, http.StatusUnauthorized, rec3.Code)
 
+	// 3.5 即便全局开关开启，若用户被禁用，未过期的 2 分钟签名直链也必须立即返回 403
+	userRepo.users[1416].Status = service.StatusDisabled
+	recDisabledUserSigned := httptest.NewRecorder()
+	r.ServeHTTP(recDisabledUserSigned, httptest.NewRequest(http.MethodGet, body.Data.URL, nil))
+	require.Equal(t, http.StatusForbidden, recDisabledUserSigned.Code)
+	userRepo.users[1416].Status = service.StatusActive
+
 	// 4. 普通用户列表接口脱敏：不泄露 read_source / storage_driver / estimated_rows / canceled_by / account_id / model_filter_source
 	accID := int64(88)
 	canceler := int64(1)

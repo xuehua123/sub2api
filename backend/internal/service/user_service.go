@@ -1063,16 +1063,23 @@ func (s *UserService) GetByID(ctx context.Context, id int64) (*User, error) {
 	return user, nil
 }
 
-// IsUsageExportEnabled 轻量检查单个用户是否激活且拥有异步导出权限（避免额外查询头像等无关字段）。
-func (s *UserService) IsUsageExportEnabled(ctx context.Context, id int64) (bool, error) {
-	if s == nil || s.userRepo == nil || id <= 0 {
+// CanUseUsageExport 轻量检查单个用户是否激活且具备异步导出权限（避免额外查询头像等无关字段）。
+// globalEnabled 为 true 时仅校验用户仍处于激活状态，防止被禁用账号继续使用未过期的签名直链。
+func (s *UserService) CanUseUsageExport(ctx context.Context, id int64, globalEnabled bool) (bool, error) {
+	if id <= 0 {
 		return false, nil
+	}
+	if s == nil || s.userRepo == nil {
+		return globalEnabled, nil
 	}
 	user, err := s.userRepo.GetByID(ctx, id)
 	if err != nil {
 		return false, err
 	}
-	return user != nil && user.IsActive() && user.UsageExportEnabled, nil
+	if user == nil || !user.IsActive() {
+		return false, nil
+	}
+	return globalEnabled || user.UsageExportEnabled, nil
 }
 
 func normalizeLoadedUserTokenVersion(user *User) {

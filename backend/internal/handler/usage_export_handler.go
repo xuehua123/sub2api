@@ -41,17 +41,21 @@ func NewUsageExportHandler(
 }
 
 // ensureUserExportEnabled 检查当前普通用户是否具备异步导出权限（管理员侧不受此限制）：
-// 1. 后台系统设置「允许普通用户异步导出使用记录」全局开启时，全站普通用户可用；
-// 2. 全局关闭时，在「用户管理 → 编辑用户」中单独开启「允许异步导出使用记录」的指定用户同样可用；
-// 3. 其余普通用户默认拒绝（403 USAGE_EXPORT_USER_DISABLED）。
-func (h *UsageExportHandler) ensureUserExportEnabled(c *gin.Context, userID int64) bool {
-	if h.settingService != nil && h.settingService.IsUsageExportUserEnabled(c.Request.Context()) {
+// 1. 后台系统设置「允许普通用户异步导出使用记录」全局开启时，全站激活普通用户可用；
+// 2. 全局关闭时，在「用户管理 → 编辑用户」中单独开启「允许异步导出使用记录」的激活用户同样可用；
+// 3. 其余普通用户或已禁用用户一律拒绝（403 USAGE_EXPORT_USER_DISABLED）。
+// verifyActive 为 true 时（用于无 JWT 中间件的签名直链）即使全局开启也会实时校验用户激活状态。
+func (h *UsageExportHandler) ensureUserExportEnabled(c *gin.Context, userID int64, verifyActive bool) bool {
+	globalEnabled := h.settingService != nil && h.settingService.IsUsageExportUserEnabled(c.Request.Context())
+	if globalEnabled && !verifyActive {
 		return true
 	}
 	if h.userService != nil && userID > 0 {
-		if enabled, err := h.userService.IsUsageExportEnabled(c.Request.Context(), userID); err == nil && enabled {
+		if allowed, err := h.userService.CanUseUsageExport(c.Request.Context(), userID, globalEnabled); err == nil && allowed {
 			return true
 		}
+	} else if globalEnabled {
+		return true
 	}
 	response.ErrorFrom(c, service.ErrUsageExportUserDisabled)
 	return false
@@ -85,7 +89,7 @@ func (h *UsageExportHandler) CreateTask(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !h.ensureUserExportEnabled(c, subject.UserID) {
+	if !h.ensureUserExportEnabled(c, subject.UserID, false) {
 		return
 	}
 
@@ -196,7 +200,7 @@ func (h *UsageExportHandler) ListTasks(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !h.ensureUserExportEnabled(c, subject.UserID) {
+	if !h.ensureUserExportEnabled(c, subject.UserID, false) {
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
@@ -224,7 +228,7 @@ func (h *UsageExportHandler) CancelTask(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !h.ensureUserExportEnabled(c, subject.UserID) {
+	if !h.ensureUserExportEnabled(c, subject.UserID, false) {
 		return
 	}
 	taskID, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
@@ -257,7 +261,7 @@ func (h *UsageExportHandler) CreateDownloadURL(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !h.ensureUserExportEnabled(c, subject.UserID) {
+	if !h.ensureUserExportEnabled(c, subject.UserID, false) {
 		return
 	}
 	taskID, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
@@ -285,7 +289,7 @@ func (h *UsageExportHandler) Download(c *gin.Context) {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
-	if !h.ensureUserExportEnabled(c, subject.UserID) {
+	if !h.ensureUserExportEnabled(c, subject.UserID, false) {
 		return
 	}
 	taskID, err := strconv.ParseInt(strings.TrimSpace(c.Param("id")), 10, 64)
@@ -318,8 +322,8 @@ func (h *UsageExportHandler) DownloadSignedFile(c *gin.Context) {
 		response.Unauthorized(c, "Invalid or expired download token")
 		return
 	}
-	// 普通用户直链同样受全局开关或单用户白名单约束；管理员 scope 直链始终可用，方便后台先测再开放。
-	if scope == service.UsageExportScopeUser && !h.ensureUserExportEnabled(c, uid) {
+	// 普通用户直链无 JWT 中间件，除校验全局开关/单用户授权外，同时实时校验用户激活态。
+	if scope == service.UsageExportScopeUser && !h.ensureUserExportEnabled(c, uid, true) {
 		return
 	}
 	res, err := h.exportService.PrepareDownload(c.Request.Context(), taskID, scope, uid)

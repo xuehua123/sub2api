@@ -1351,6 +1351,9 @@ const switchToErrors = () => {
 }
 
 onMounted(() => {
+  if (appStore.cachedPublicSettings?.usage_export_user_enabled !== true) {
+    void authStore.refreshUser?.().catch(() => {})
+  }
   userGroupsAPI.getAvailable().then((groups) => { availableGroups.value = groups }).catch((error) => { console.error('Failed to load usage groups:', error) })
   loadApiKeys()
   loadUsageLogs()
