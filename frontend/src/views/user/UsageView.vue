@@ -739,7 +739,10 @@
     :start-date="startDate"
     :end-date="endDate"
     :filters="exportFilterPayload"
-    :filter-labels="exportFilterLabels"
+    :api-key-options="apiKeyOptions"
+    :group-options="groupOptions"
+    :model-options="modelOptions"
+    :subscription-enabled="subscriptionFeatureEnabled"
     @close="exportDialogVisible = false"
     @active-count-change="activeExportTasksCount = $event"
   />
@@ -1230,21 +1233,6 @@ const exportFilterPayload = computed<Record<string, unknown>>(() => {
   }
   if (filters.value.billing_mode) f.billing_mode = filters.value.billing_mode
   return f
-})
-
-const exportFilterLabels = computed<string[]>(() => {
-  const labels: string[] = []
-  if (filters.value.api_key_id) {
-    const k = apiKeys.value.find((item) => item.id === filters.value.api_key_id)
-    labels.push(`${t('usage.apiKeyFilter')}: ${k?.name || `#${filters.value.api_key_id}`}`)
-  }
-  if (filters.value.group_id) {
-    const g = availableGroups.value.find((item) => item.id === filters.value.group_id)
-    labels.push(`${t('usage.exportCenter.dimGroup')}: ${g?.name || `#${filters.value.group_id}`}`)
-  }
-  if (filters.value.model) labels.push(`${t('usage.model')}: ${filters.value.model}`)
-  if (filters.value.billing_mode) labels.push(`${t('usage.exportCenter.dimBillingMode')}: ${filters.value.billing_mode}`)
-  return labels
 })
 
 // Tooltip functions

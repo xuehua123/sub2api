@@ -180,7 +180,7 @@
     :start-date="startDate"
     :end-date="endDate"
     :filters="adminExportFilters"
-    :filter-labels="adminExportFilterLabels"
+    :model-options="modelNameOptions"
     @close="exportDialogVisible = false"
   />
   <UsageCleanupDialog
@@ -604,17 +604,6 @@ const adminExportFilters = computed<Record<string, unknown>>(() => {
   if (filters.value.billing_mode) f.billing_mode = filters.value.billing_mode
   if (filters.value.upstream_model_mismatch != null) f.upstream_model_mismatch = filters.value.upstream_model_mismatch
   return f
-})
-
-const adminExportFilterLabels = computed<string[]>(() => {
-  const labels: string[] = []
-  if (filters.value.user_id) labels.push(`${t('admin.usage.user')}: #${filters.value.user_id}`)
-  if (filters.value.api_key_id) labels.push(`${t('usage.apiKeyFilter')}: #${filters.value.api_key_id}`)
-  if (filters.value.account_id) labels.push(`${t('admin.usage.account')}: #${filters.value.account_id}`)
-  if (filters.value.group_id) labels.push(`${t('admin.usage.group')}: #${filters.value.group_id}`)
-  if (filters.value.entitlement_id) labels.push(`${t('admin.usage.entitlementId')}: #${filters.value.entitlement_id}`)
-  if (filters.value.model) labels.push(`${t('usage.model')}: ${filters.value.model}`)
-  return labels
 })
 
 // Column visibility
