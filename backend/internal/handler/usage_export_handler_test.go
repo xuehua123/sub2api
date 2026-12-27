@@ -77,6 +77,9 @@ func (handlerTestExportReader) ResolveReadSource(context.Context) (string, error
 func (handlerTestExportReader) EstimateDetailRows(context.Context, service.UsageExportFilters, time.Time) (int64, error) {
 	return 500, nil
 }
+func (handlerTestExportReader) FetchDetailSlice(context.Context, service.UsageExportFilters, time.Time, time.Time, int, bool) ([]service.UsageExportDetailRow, bool, error) {
+	return nil, false, nil
+}
 func (handlerTestExportReader) FetchDetailBatch(context.Context, service.UsageExportFilters, time.Time, *time.Time, int64, int, bool) ([]service.UsageExportDetailRow, error) {
 	return nil, nil
 }

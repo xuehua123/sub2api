@@ -214,6 +214,7 @@ type stubExportReader struct {
 	readSource    string
 	readSourceErr error
 	estimatedRows int64
+	detailSliceFn func(sliceStart, sliceEnd time.Time, maxRows int) ([]UsageExportDetailRow, bool, error)
 	detailBatches [][]UsageExportDetailRow
 	detailCalls   int
 	summaryFn     func(sliceStart, sliceEnd time.Time) ([]UsageExportSummaryRow, error)
@@ -231,6 +232,12 @@ func (r *stubExportReader) ResolveReadSource(context.Context) (string, error) {
 }
 func (r *stubExportReader) EstimateDetailRows(context.Context, UsageExportFilters, time.Time) (int64, error) {
 	return r.estimatedRows, nil
+}
+func (r *stubExportReader) FetchDetailSlice(_ context.Context, _ UsageExportFilters, sliceStart, sliceEnd time.Time, maxRows int, _ bool) ([]UsageExportDetailRow, bool, error) {
+	if r.detailSliceFn != nil {
+		return r.detailSliceFn(sliceStart, sliceEnd, maxRows)
+	}
+	return nil, false, nil
 }
 func (r *stubExportReader) FetchDetailBatch(context.Context, UsageExportFilters, time.Time, *time.Time, int64, int, bool) ([]UsageExportDetailRow, error) {
 	if r.detailCalls >= len(r.detailBatches) {
@@ -910,4 +917,190 @@ func TestUsageExportPrivacy_NeverLeaksUpstreamAccountsCostsOrInfraToUsers(t *tes
 		require.NotContains(t, msg, "replica")
 		require.NotContains(t, msg, "read-only")
 	}
+}
+
+func TestUsageExportService_ComputeInitialDetailWindow(t *testing.T) {
+	// 小任务（<= 6000 行）：30 天内最多 7 天一窗，7 天内 1 窗搞定
+	require.Equal(t, 7*24*time.Hour, computeInitialDetailWindow(30*24*time.Hour, 2000))
+	require.Equal(t, 3*24*time.Hour, computeInitialDetailWindow(3*24*time.Hour, 2000))
+
+	// 中等任务（205k 行 / 30 天 ≈ 6833 行/天）：约 21 小时一窗
+	wMed := computeInitialDetailWindow(30*24*time.Hour, 205665)
+	require.GreaterOrEqual(t, wMed, 20*time.Hour)
+	require.LessOrEqual(t, wMed, 22*time.Hour)
+
+	// 超大户（3.84M 行 / 30 天 ≈ 128k 行/天）：约 1 小时出头一窗
+	wMega := computeInitialDetailWindow(30*24*time.Hour, 3840000)
+	require.GreaterOrEqual(t, wMega, 60*time.Minute)
+	require.LessOrEqual(t, wMega, 75*time.Minute)
+
+	// 未知估算（0）：保守按 24 小时起步，不超过总跨度
+	require.Equal(t, 24*time.Hour, computeInitialDetailWindow(30*24*time.Hour, 0))
+	require.Equal(t, 6*time.Hour, computeInitialDetailWindow(6*time.Hour, 0))
+}
+
+func TestUsageExportService_DetailAdaptiveWindowSplitAndOrdering(t *testing.T) {
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "test-secret"},
+		UsageExport: config.UsageExportConfig{
+			Enabled:             true,
+			AutoZipRowThreshold: 1000,
+			ZipSplitRows:        5000,
+			BatchSize:           100,
+			BatchSleepMs:        1,
+		},
+	}
+	repo := newStubExportRepo()
+	store := newStubExportFileStore(t)
+
+	start := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC) // 48h
+
+	// 准备 4 条分布在不同半天内的记录，确保拆分后严格保持时间倒序、不重不漏
+	allRows := []UsageExportDetailRow{
+		{ID: 40, CreatedAt: time.Date(2026, 12, 21, 20, 0, 0, 0, time.UTC), UserID: 1, APIKeyID: 10, Model: "m4"},
+		{ID: 30, CreatedAt: time.Date(2026, 12, 21, 6, 0, 0, 0, time.UTC), UserID: 1, APIKeyID: 10, Model: "m3"},
+		{ID: 20, CreatedAt: time.Date(2026, 12, 20, 18, 0, 0, 0, time.UTC), UserID: 1, APIKeyID: 10, Model: "m2"},
+		{ID: 10, CreatedAt: time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC), UserID: 1, APIKeyID: 10, Model: "m1"},
+	}
+
+	var leafWindows [][2]time.Time
+	conflictOnce := false
+	reader := &stubExportReader{
+		dicts: &UsageExportDictionaries{
+			Users:    map[int64]UsageExportUserLabel{},
+			APIKeys:  map[int64]string{10: "key-10"},
+			Groups:   map[int64]string{},
+			Accounts: map[int64]string{},
+		},
+		detailSliceFn: func(sliceStart, sliceEnd time.Time, _ int) ([]UsageExportDetailRow, bool, error) {
+			dur := sliceEnd.Sub(sliceStart)
+			// 第一个 24h 窗口模拟行数超限 truncated=true -> 必须先导出 [12h, 24h) 再导出 [0h, 12h)
+			if sliceStart.Equal(start.Add(24*time.Hour)) && dur > 12*time.Hour {
+				return nil, true, nil
+			}
+			// 较旧的 12h 窗口首次模拟从库冲突 -> 必须触发拆窗并刷新心跳
+			if sliceEnd.Equal(start.Add(24*time.Hour)) && dur > 6*time.Hour && !conflictOnce {
+				conflictOnce = true
+				return nil, false, ErrUsageExportRecoveryConflict
+			}
+			leafWindows = append(leafWindows, [2]time.Time{sliceStart, sliceEnd})
+			var matched []UsageExportDetailRow
+			for _, r := range allRows {
+				if !r.CreatedAt.Before(sliceStart) && r.CreatedAt.Before(sliceEnd) {
+					matched = append(matched, r)
+				}
+			}
+			return matched, false, nil
+		},
+	}
+
+	svc := NewUsageExportService(repo, reader, store, nil, nil, cfg)
+	uid := int64(1)
+	task := &UsageExportTask{
+		ID:            201,
+		Scope:         UsageExportScopeUser,
+		ExportType:    UsageExportTypeDetail,
+		Status:        UsageExportStatusRunning,
+		CreatedBy:     uid,
+		EstimatedRows: 0, // 按 24h 初始窗测试拆窗与 AIMD 收缩
+		Filters:       UsageExportFilters{StartTime: start, EndTime: end, UserID: &uid},
+		Timezone:      "UTC",
+		SnapshotEndAt: end,
+	}
+	repo.tasks[task.ID] = task
+
+	rowsCount, tempPath, format, parts, err := svc.executeDetailTask(context.Background(), task)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), rowsCount)
+	require.Equal(t, UsageExportFormatCSV, format)
+	require.Equal(t, 1, parts)
+	require.GreaterOrEqual(t, repo.heartbeats, 2, "must refresh heartbeat on overflow & conflict splits")
+
+	// 验证所有叶子时间窗首尾严密衔接、严格倒序、无交叠无遗漏
+	require.NotEmpty(t, leafWindows)
+	require.Equal(t, end, leafWindows[0][1])
+	for i := 1; i < len(leafWindows); i++ {
+		require.Equal(t, leafWindows[i-1][0], leafWindows[i][1], "adjacent leaf windows must meet seamlessly")
+	}
+	require.Equal(t, start, leafWindows[len(leafWindows)-1][0])
+
+	// 验证 CSV 输出严格保持时间倒序（m4 -> m3 -> m2 -> m1）
+	data, err := os.ReadFile(tempPath)
+	require.NoError(t, err)
+	records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM))).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, records, 5) // 1 header + 4 rows
+	require.Equal(t, "m4", records[1][3])
+	require.Equal(t, "m3", records[2][3])
+	require.Equal(t, "m2", records[3][3])
+	require.Equal(t, "m1", records[4][3])
+}
+
+func TestUsageExportService_DetailMinWindowFallsBackToKeyset(t *testing.T) {
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "test-secret"},
+		UsageExport: config.UsageExportConfig{
+			Enabled:             true,
+			AutoZipRowThreshold: 1000,
+			ZipSplitRows:        5000,
+			BatchSize:           2,
+			BatchSleepMs:        1,
+		},
+	}
+	repo := newStubExportRepo()
+	store := newStubExportFileStore(t)
+
+	start := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	end := start.Add(45 * time.Second) // <= 1m 最小时间窗
+
+	reader := &stubExportReader{
+		dicts: &UsageExportDictionaries{
+			Users:    map[int64]UsageExportUserLabel{},
+			APIKeys:  map[int64]string{10: "key-10"},
+			Groups:   map[int64]string{},
+			Accounts: map[int64]string{},
+		},
+		detailSliceFn: func(time.Time, time.Time, int) ([]UsageExportDetailRow, bool, error) {
+			// 模拟极高密度单分钟仍超限 -> 触发 Keyset 分页兜底
+			return nil, true, nil
+		},
+		detailBatches: [][]UsageExportDetailRow{
+			{
+				{ID: 103, CreatedAt: start.Add(40 * time.Second), UserID: 1, APIKeyID: 10, Model: "m3"},
+				{ID: 102, CreatedAt: start.Add(20 * time.Second), UserID: 1, APIKeyID: 10, Model: "m2"},
+			},
+			{
+				{ID: 101, CreatedAt: start.Add(5 * time.Second), UserID: 1, APIKeyID: 10, Model: "m1"},
+			},
+		},
+	}
+
+	svc := NewUsageExportService(repo, reader, store, nil, nil, cfg)
+	uid := int64(1)
+	task := &UsageExportTask{
+		ID:            202,
+		Scope:         UsageExportScopeUser,
+		ExportType:    UsageExportTypeDetail,
+		Status:        UsageExportStatusRunning,
+		CreatedBy:     uid,
+		Filters:       UsageExportFilters{StartTime: start, EndTime: end, UserID: &uid},
+		Timezone:      "UTC",
+		SnapshotEndAt: end,
+	}
+	repo.tasks[task.ID] = task
+
+	rowsCount, tempPath, _, _, err := svc.executeDetailTask(context.Background(), task)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), rowsCount)
+	require.Equal(t, 2, reader.detailCalls)
+
+	data, err := os.ReadFile(tempPath)
+	require.NoError(t, err)
+	records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM))).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, records, 4)
+	require.Equal(t, "m3", records[1][3])
+	require.Equal(t, "m2", records[2][3])
+	require.Equal(t, "m1", records[3][3])
 }

@@ -289,6 +289,7 @@ type UsageExportRepository interface {
 type UsageExportReader interface {
 	ResolveReadSource(ctx context.Context) (string, error)
 	EstimateDetailRows(ctx context.Context, filters UsageExportFilters, snapshotEnd time.Time) (int64, error)
+	FetchDetailSlice(ctx context.Context, filters UsageExportFilters, sliceStart, sliceEnd time.Time, maxRows int, isAdmin bool) ([]UsageExportDetailRow, bool, error)
 	FetchDetailBatch(ctx context.Context, filters UsageExportFilters, snapshotEnd time.Time, cursorTS *time.Time, cursorID int64, limit int, isAdmin bool) ([]UsageExportDetailRow, error)
 	FetchSummarySlice(ctx context.Context, filters UsageExportFilters, groupBy []string, sliceStart, sliceEnd time.Time, tzName string, isAdmin bool) ([]UsageExportSummaryRow, error)
 	LoadUserAPIKeysAndGroups(ctx context.Context, userID int64) (*UsageExportDictionaries, error)

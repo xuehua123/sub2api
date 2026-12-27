@@ -725,6 +725,66 @@ func (s *UsageExportService) sleepPacing(ctx context.Context) error {
 	}
 }
 
+const (
+	detailSliceTargetRows        = 6000
+	detailSliceMinMaxRows        = 20000
+	detailSliceMinDuration       = 1 * time.Minute
+	detailSliceMinInitialWindow  = 5 * time.Minute
+	detailSliceMaxDuration       = 24 * time.Hour
+	detailSliceSparseMaxDuration = 7 * 24 * time.Hour
+	detailSliceMaxSplitDepth     = 14 // 7d / 2^14 ≈ 36s，保证任意初窗均可完整细拆至 1 分钟
+	detailKeysetFallbackLimit    = 2000
+)
+
+func clampDuration(d, lo, hi time.Duration) time.Duration {
+	if d < lo {
+		return lo
+	}
+	if d > hi {
+		return hi
+	}
+	return d
+}
+
+func computeInitialDetailWindow(totalSpan time.Duration, estimatedRows int64) time.Duration {
+	if totalSpan <= 0 {
+		return detailSliceMinDuration
+	}
+	if estimatedRows > 0 {
+		if estimatedRows <= detailSliceTargetRows {
+			if totalSpan < detailSliceSparseMaxDuration {
+				return totalSpan
+			}
+			return detailSliceSparseMaxDuration
+		}
+		rowsPerSec := float64(estimatedRows) / totalSpan.Seconds()
+		if rowsPerSec > 0 {
+			dur := time.Duration(float64(detailSliceTargetRows) / rowsPerSec * float64(time.Second))
+			dur = clampDuration(dur, detailSliceMinInitialWindow, detailSliceMaxDuration)
+			if dur > totalSpan {
+				return totalSpan
+			}
+			return dur
+		}
+	}
+	if totalSpan < detailSliceMaxDuration {
+		return totalSpan
+	}
+	return detailSliceMaxDuration
+}
+
+func bisectTimeWindowMicros(start, end time.Time) (time.Time, bool) {
+	dur := end.Sub(start)
+	if dur <= 2*time.Microsecond {
+		return time.Time{}, false
+	}
+	mid := start.Add(dur / 2).Truncate(time.Microsecond)
+	if !mid.After(start) || !mid.Before(end) {
+		return time.Time{}, false
+	}
+	return mid, true
+}
+
 func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageExportTask) (int64, string, string, int, error) {
 	isAdmin := task.Scope == UsageExportScopeAdmin
 	loc, err := time.LoadLocation(task.Timezone)
@@ -763,42 +823,26 @@ func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageE
 
 	var (
 		exportedRows int64
-		cursorTS     *time.Time
-		cursorID     int64
-		batchLimit   = s.batchSize()
 		maxRows      = s.maxRows(task.Scope)
+		sliceMaxRows = max(s.batchSize()*2, detailSliceMinMaxRows)
 		exposedCache = map[int64]bool{}
-		totalSpan    = task.SnapshotEndAt.Sub(task.Filters.StartTime).Seconds()
+		totalSpan    = task.SnapshotEndAt.Sub(task.Filters.StartTime)
 	)
 
-	for {
-		if err := s.checkCanceled(ctx, task.ID); err != nil {
-			writer.Abort()
-			return exportedRows, "", "", 0, err
-		}
-
-		rows, err := s.fetchDetailBatchWithRetry(ctx, task.ID, task.Filters, task.SnapshotEndAt, cursorTS, cursorID, batchLimit, isAdmin)
-		if err != nil {
-			writer.Abort()
-			return exportedRows, "", "", 0, err
-		}
+	writeRows := func(rows []UsageExportDetailRow) error {
 		if len(rows) == 0 {
-			break
+			return nil
 		}
-
 		if isAdmin {
 			if err := s.hydrateMissingAdminDicts(ctx, dicts, rows); err != nil {
-				writer.Abort()
-				return exportedRows, "", "", 0, err
+				return err
 			}
 		} else {
 			s.resolveExposedChannels(ctx, exposedCache, rows)
 		}
-
 		for i := range rows {
 			if exportedRows >= maxRows {
-				writer.Abort()
-				return exportedRows, "", "", 0, fmt.Errorf("%w (limit=%d)", ErrUsageExportMaxRowsExceeded, maxRows)
+				return fmt.Errorf("%w (limit=%d)", ErrUsageExportMaxRowsExceeded, maxRows)
 			}
 			var cells []string
 			if isAdmin {
@@ -807,21 +851,18 @@ func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageE
 				cells = formatUserDetailRow(&rows[i], dicts, exposedCache, loc)
 			}
 			if err := writer.WriteRow(cells); err != nil {
-				writer.Abort()
-				return exportedRows, "", "", 0, err
+				return err
 			}
 			exportedRows++
 		}
+		return nil
+	}
 
-		last := rows[len(rows)-1]
-		tsCopy := last.CreatedAt
-		cursorTS = &tsCopy
-		cursorID = last.ID
-
+	updateProgressAt := func(coveredStart time.Time) {
 		progress := 1
 		if totalSpan > 0 {
-			covered := task.SnapshotEndAt.Sub(last.CreatedAt).Seconds()
-			progress = int(math.Round(covered / totalSpan * 99))
+			covered := task.SnapshotEndAt.Sub(coveredStart).Seconds()
+			progress = int(math.Round(covered / totalSpan.Seconds() * 99))
 			if progress < 1 {
 				progress = 1
 			}
@@ -830,13 +871,58 @@ func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageE
 			}
 		}
 		_ = s.repo.UpdateTaskProgress(ctx, task.ID, exportedRows, progress)
+	}
 
-		if len(rows) < batchLimit {
-			break
-		}
-		if err := s.sleepPacing(ctx); err != nil {
+	// 倒序按自适应时间窗遍历 [startTime, snapshotEndAt)，每个窗口走物理有序 Bitmap Heap Scan + 200 路异步预读，
+	// 遇到峰值超限 / 超时 / 从库恢复冲突时自动二分拆窗，彻底消除冷盘 Index Scan 单页随机读瓶颈。
+	windowDur := computeInitialDetailWindow(totalSpan, task.EstimatedRows)
+	winEnd := task.SnapshotEndAt
+
+	for winEnd.After(task.Filters.StartTime) {
+		if err := s.checkCanceled(ctx, task.ID); err != nil {
 			writer.Abort()
 			return exportedRows, "", "", 0, err
+		}
+
+		winStart := winEnd.Add(-windowDur).Truncate(time.Microsecond)
+		if !winStart.After(task.Filters.StartTime) {
+			winStart = task.Filters.StartTime
+		} else if !winStart.Before(winEnd) {
+			winStart = task.Filters.StartTime
+		}
+
+		started := time.Now()
+		windowRows, didSplit, err := s.exportDetailWindowAdaptive(
+			ctx, task, winStart, winEnd, 0, sliceMaxRows, isAdmin, writeRows, updateProgressAt,
+		)
+		if err != nil {
+			writer.Abort()
+			return exportedRows, "", "", 0, err
+		}
+		elapsed := time.Since(started)
+
+		// AIMD 自适应窗长调整：发生拆分或行数偏高时收缩，避免相邻高峰窗反复拆；
+		// 稀疏/空窗倍增提速，偶发冲突拆小后若负载偏轻则平滑恢复至最佳甜点窗长。
+		if didSplit {
+			windowDur = clampDuration(windowDur/2, detailSliceMinInitialWindow, detailSliceSparseMaxDuration)
+		} else if windowRows > detailSliceTargetRows*2 {
+			windowDur = clampDuration(windowDur*3/4, detailSliceMinInitialWindow, detailSliceSparseMaxDuration)
+		} else if windowRows < detailSliceTargetRows/4 && elapsed < 3*time.Second {
+			maxGrow := detailSliceMaxDuration
+			if windowRows == 0 {
+				maxGrow = detailSliceSparseMaxDuration
+			}
+			windowDur = clampDuration(windowDur*2, detailSliceMinInitialWindow, maxGrow)
+		} else if windowRows < detailSliceTargetRows*2/3 && elapsed < 2*time.Second {
+			windowDur = clampDuration(windowDur*3/2, detailSliceMinInitialWindow, detailSliceMaxDuration)
+		}
+
+		winEnd = winStart
+		if winEnd.After(task.Filters.StartTime) {
+			if err := s.sleepPacing(ctx); err != nil {
+				writer.Abort()
+				return exportedRows, "", "", 0, err
+			}
 		}
 	}
 
@@ -845,6 +931,164 @@ func (s *UsageExportService) executeDetailTask(ctx context.Context, task *UsageE
 		return exportedRows, "", "", 0, err
 	}
 	return exportedRows, tempPath, format, partCount, nil
+}
+
+func (s *UsageExportService) exportDetailWindowAdaptive(
+	ctx context.Context,
+	task *UsageExportTask,
+	sliceStart, sliceEnd time.Time,
+	depth int,
+	sliceMaxRows int,
+	isAdmin bool,
+	writeRows func([]UsageExportDetailRow) error,
+	updateProgressAt func(time.Time),
+) (int64, bool, error) {
+	if err := s.checkCanceled(ctx, task.ID); err != nil {
+		return 0, false, err
+	}
+
+	rows, truncated, err := s.reader.FetchDetailSlice(ctx, task.Filters, sliceStart, sliceEnd, sliceMaxRows, isAdmin)
+	if err == nil && !truncated {
+		if err := writeRows(rows); err != nil {
+			return 0, false, err
+		}
+		updateProgressAt(sliceStart)
+		return int64(len(rows)), false, nil
+	}
+
+	retryableErr := err != nil && (errors.Is(err, ErrUsageExportRecoveryConflict) || errors.Is(err, ErrUsageExportQueryTimeout))
+	if err != nil && !retryableErr {
+		return 0, false, err
+	}
+
+	// 发生拆窗或重试前先刷新心跳，避免递归拆细期间超过 staleRunningSeconds 被误抢占
+	_ = s.repo.TouchTaskHeartbeat(ctx, task.ID)
+
+	dur := sliceEnd.Sub(sliceStart)
+	if dur > detailSliceMinDuration && depth < detailSliceMaxSplitDepth {
+		if mid, ok := bisectTimeWindowMicros(sliceStart, sliceEnd); ok {
+			reason := "overflow"
+			if err != nil {
+				reason = "standby_conflict_or_timeout"
+			}
+			logger.L().Info("usage_export: splitting detail time window",
+				zap.Int64("task_id", task.ID),
+				zap.String("reason", reason),
+				zap.Int("depth", depth),
+				zap.Duration("window_duration", dur),
+				zap.Error(err),
+			)
+			// 严格倒序：先导出较新右半段 [mid, sliceEnd)，再导出较旧左半段 [sliceStart, mid)
+			rightCount, _, rightErr := s.exportDetailWindowAdaptive(ctx, task, mid, sliceEnd, depth+1, sliceMaxRows, isAdmin, writeRows, updateProgressAt)
+			if rightErr != nil {
+				return rightCount, true, rightErr
+			}
+			leftCount, _, leftErr := s.exportDetailWindowAdaptive(ctx, task, sliceStart, mid, depth+1, sliceMaxRows, isAdmin, writeRows, updateProgressAt)
+			return rightCount + leftCount, true, leftErr
+		}
+	}
+
+	// 已到达最小时间窗（<= 1 分钟）：
+	// - 若因单分钟行数仍超 sliceMaxRows（truncated=true），无缝退回该 1 分钟窗口内的 Keyset 游标分页；
+	// - 若因从库瞬时冲突/超时，短退避重试最多 3 次。
+	if truncated {
+		logger.L().Info("usage_export: dense minimal window falling back to bounded keyset",
+			zap.Int64("task_id", task.ID),
+			zap.Duration("window_duration", dur),
+		)
+		count, fbErr := s.exportDetailWindowByKeyset(ctx, task, sliceStart, sliceEnd, isAdmin, writeRows, updateProgressAt)
+		return count, true, fbErr
+	}
+
+	backoffs := []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond, 3 * time.Second}
+	for attempt, wait := range backoffs {
+		if cancelErr := s.checkCanceled(ctx, task.ID); cancelErr != nil {
+			return 0, false, cancelErr
+		}
+		_ = s.repo.TouchTaskHeartbeat(ctx, task.ID)
+		logger.L().Warn("usage_export: retrying minimal detail window after standby conflict/timeout",
+			zap.Int64("task_id", task.ID),
+			zap.Int("attempt", attempt+1),
+			zap.Duration("window_duration", dur),
+			zap.Error(err),
+		)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return 0, false, ctx.Err()
+		case <-timer.C:
+		}
+		rows, truncated, err = s.reader.FetchDetailSlice(ctx, task.Filters, sliceStart, sliceEnd, sliceMaxRows, isAdmin)
+		if err == nil && !truncated {
+			if err := writeRows(rows); err != nil {
+				return 0, false, err
+			}
+			updateProgressAt(sliceStart)
+			return int64(len(rows)), false, nil
+		}
+		if truncated {
+			count, fbErr := s.exportDetailWindowByKeyset(ctx, task, sliceStart, sliceEnd, isAdmin, writeRows, updateProgressAt)
+			return count, true, fbErr
+		}
+		if err != nil && !errors.Is(err, ErrUsageExportRecoveryConflict) && !errors.Is(err, ErrUsageExportQueryTimeout) {
+			return 0, false, err
+		}
+	}
+	return 0, false, err
+}
+
+func (s *UsageExportService) exportDetailWindowByKeyset(
+	ctx context.Context,
+	task *UsageExportTask,
+	sliceStart, sliceEnd time.Time,
+	isAdmin bool,
+	writeRows func([]UsageExportDetailRow) error,
+	updateProgressAt func(time.Time),
+) (int64, error) {
+	windowFilters := task.Filters
+	windowFilters.StartTime = sliceStart
+
+	batchLimit := min(s.batchSize(), detailKeysetFallbackLimit)
+	if batchLimit <= 0 {
+		batchLimit = detailKeysetFallbackLimit
+	}
+
+	var (
+		windowRows int64
+		cursorTS   *time.Time
+		cursorID   int64
+	)
+	for {
+		if err := s.checkCanceled(ctx, task.ID); err != nil {
+			return windowRows, err
+		}
+		rows, err := s.fetchDetailBatchWithRetry(ctx, task.ID, windowFilters, sliceEnd, cursorTS, cursorID, batchLimit, isAdmin)
+		if err != nil {
+			return windowRows, err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		if err := writeRows(rows); err != nil {
+			return windowRows, err
+		}
+		windowRows += int64(len(rows))
+		last := rows[len(rows)-1]
+		tsCopy := last.CreatedAt
+		cursorTS = &tsCopy
+		cursorID = last.ID
+		updateProgressAt(last.CreatedAt)
+
+		if len(rows) < batchLimit {
+			break
+		}
+		if err := s.sleepPacing(ctx); err != nil {
+			return windowRows, err
+		}
+	}
+	updateProgressAt(sliceStart)
+	return windowRows, nil
 }
 
 func (s *UsageExportService) fetchDetailBatchWithRetry(
