@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"go.uber.org/zap"
 )
 
@@ -347,9 +348,15 @@ func (s *UsageExportService) CreateTask(ctx context.Context, input CreateUsageEx
 	}
 
 	if scope == UsageExportScopeUser {
-		// 强制锁定本人 user_id，防止越权导出其他用户数据。
+		// 纵深隐私防御：强制锁定本人 user_id 与客户端请求模型口径，
+		// 清空所有管理端/上游专属筛选字段，杜绝任何路径下的跨用户或上游信息暴露。
 		uid := input.CreatedBy
 		input.Filters.UserID = &uid
+		input.Filters.AccountID = nil
+		input.Filters.EntitlementID = nil
+		input.Filters.ModelFilterSource = usagestats.ModelSourceRequested
+		input.Filters.UpstreamModelMismatch = nil
+		input.Filters.RequestID = ""
 
 		recentCount, err := s.repo.CountRecentTasksByCreator(ctx, input.CreatedBy, scope, s.now().Add(-time.Hour))
 		if err != nil {
@@ -1001,12 +1008,17 @@ func (s *UsageExportService) executeSummaryTask(ctx context.Context, task *Usage
 		return merged[i].BillingMode < merged[j].BillingMode
 	})
 
+	var userIDs, accountIDs []int64
+	if isAdmin {
+		userIDs = int64SetKeys(userIDSet)
+		accountIDs = int64SetKeys(accountIDSet)
+	}
 	dicts, err := s.reader.LoadMissingDictionaries(
 		ctx,
-		int64SetKeys(userIDSet),
+		userIDs,
 		int64SetKeys(keyIDSet),
 		int64SetKeys(groupIDSet),
-		int64SetKeys(accountIDSet),
+		accountIDs,
 	)
 	if err != nil {
 		return 0, "", "", 0, err
@@ -1620,10 +1632,16 @@ func formatTaskFailureMessage(scope string, err error) string {
 	case errors.Is(err, ErrUsageExportMaxRowsExceeded):
 		return ErrUsageExportMaxRowsExceeded.Message
 	case errors.Is(err, ErrUsageExportReadDBUnavailable):
+		if scope != UsageExportScopeAdmin {
+			return "export service is temporarily unavailable; please retry later"
+		}
 		return ErrUsageExportReadDBUnavailable.Message
 	case errors.Is(err, ErrUsageExportDiskQuotaExceeded):
 		return ErrUsageExportDiskQuotaExceeded.Message
 	case errors.Is(err, ErrUsageExportRecoveryConflict):
+		if scope != UsageExportScopeAdmin {
+			return "export service is temporarily busy; please retry or narrow the date range"
+		}
 		return "export query conflicted with standby sync; please retry or narrow the date range"
 	case errors.Is(err, ErrUsageExportQueryTimeout), errors.Is(err, context.DeadlineExceeded):
 		return "export timed out; please narrow the date range or use summary export"

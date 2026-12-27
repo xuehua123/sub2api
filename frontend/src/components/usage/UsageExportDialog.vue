@@ -88,15 +88,14 @@
             <span>{{ dateValidationError }}</span>
             <div v-if="selectedDays > maxRangeDays" class="flex items-center gap-2">
               <button
-                v-if="exportType === 'detail'"
                 type="button"
                 class="rounded-md bg-rose-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-rose-700"
-                @click="applyLastNDays(30)"
+                @click="applyLastNDays(clampQuickDays)"
               >
-                {{ t('usage.exportCenter.shortenTo30Days') }}
+                {{ t('usage.exportCenter.shortenToMaxDays', { days: clampQuickDays }) }}
               </button>
               <button
-                v-if="exportType === 'detail'"
+                v-if="exportType === 'detail' && selectedDays <= summaryMaxRangeDays"
                 type="button"
                 class="rounded-md border border-rose-300 bg-white px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-50 dark:border-rose-400/40 dark:bg-dark-800 dark:text-rose-200"
                 @click="exportType = 'summary'"
@@ -890,10 +889,14 @@ const tomorrowStr = computed(() => {
   return formatLocalDate(d)
 })
 
+const summaryMaxRangeDays = computed(() => (props.scope === 'admin' ? 180 : 90))
+
 const maxRangeDays = computed(() => {
   if (exportType.value === 'detail') return 31
-  return props.scope === 'admin' ? 180 : 90
+  return summaryMaxRangeDays.value
 })
+
+const clampQuickDays = computed(() => (exportType.value === 'detail' ? 30 : summaryMaxRangeDays.value))
 
 const selectedDays = computed(() => {
   const s = parseDateUTC(localStartDate.value)

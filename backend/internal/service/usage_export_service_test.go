@@ -799,3 +799,115 @@ func TestUsageExportService_DeepReviewFixes_SlowLaneChainingCancelOrphanAndDownl
 	}))
 	require.Equal(t, "true", bmRepo.updates[SettingKeyUsageExportUserEnabled])
 }
+
+func TestUsageExportPrivacy_NeverLeaksUpstreamAccountsCostsOrInfraToUsers(t *testing.T) {
+	// 1. 普通用户明细表头严禁包含任何上游账号、上游模型、上游端点、成本倍率/成本价、套餐 ID 或请求 ID
+	uDetailHeaders := strings.ToLower(strings.Join(userDetailCSVHeaders(), "|"))
+	for _, forbidden := range []string{
+		"account", "upstream", "entitlement", "billing source", "request id", "user agent",
+	} {
+		require.NotContains(t, uDetailHeaders, forbidden, "user detail header leaked forbidden term %q", forbidden)
+	}
+
+	// 2. 普通用户汇总表头严禁包含上游账号、账号成本或用户邮箱
+	uSummaryHeaders := strings.ToLower(strings.Join(
+		summaryCSVHeaders([]string{UsageExportDimDay, UsageExportDimAPIKey, UsageExportDimModel, UsageExportDimGroup, UsageExportDimBillingMode}, false),
+		"|",
+	))
+	for _, forbidden := range []string{"account", "upstream", "entitlement", "user email"} {
+		require.NotContains(t, uSummaryHeaders, forbidden, "user summary header leaked forbidden term %q", forbidden)
+	}
+
+	// 3. 普通用户汇总维度严禁传入 account / user / entitlement
+	for _, dim := range []string{UsageExportDimAccount, UsageExportDimUser, UsageExportDimEntitlement} {
+		_, err := NormalizeSummaryGroupBy(UsageExportScopeUser, []string{UsageExportDimDay, dim})
+		require.Error(t, err)
+	}
+
+	// 4. 普通用户明细行即使底层 row 带有上游账号/上游模型/上游端点/上游成本，也绝不能出现在输出单元格中
+	accMult := 0.35
+	accCost := 0.012345
+	mismatch := true
+	userRow := &UsageExportDetailRow{
+		ID:                    9,
+		CreatedAt:             time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC),
+		UserID:                1416,
+		APIKeyID:              10,
+		AccountID:             88,
+		Model:                 "gpt-6.3-astra",
+		RequestedModel:        "gpt-6.3-astra",
+		UpstreamModel:         "secret-upstream-alias",
+		UpstreamResponseModel: "secret-upstream-response",
+		UpstreamModelMismatch: &mismatch,
+		UpstreamEndpoint:      "https://secret-upstream.internal/v1/responses",
+		ReasoningEffort:       "low",
+		RequestedReasoning:    "high",
+		RequestID:             "req_secret_internal_999",
+		RateMultiplier:        1.8,
+		AccountRateMultiplier: &accMult,
+		AccountStatsCost:      &accCost,
+		TotalCost:             0.10,
+		ActualCost:            0.18,
+	}
+	dicts := &UsageExportDictionaries{
+		Users:    map[int64]UsageExportUserLabel{1416: {Email: "secret@user.com"}},
+		APIKeys:  map[int64]string{10: "client-key"},
+		Groups:   map[int64]string{},
+		Accounts: map[int64]string{88: "secret-flux-account"},
+	}
+	joinedRow := strings.Join(formatUserDetailRow(userRow, dicts, map[int64]bool{}, time.UTC), "|")
+	for _, secret := range []string{
+		"secret-flux-account",
+		"secret-upstream-alias",
+		"secret-upstream-response",
+		"secret-upstream.internal",
+		"req_secret_internal_999",
+		"0.012345",
+		"0.35",
+		"low",
+	} {
+		require.NotContains(t, joinedRow, secret, "user detail row leaked %q", secret)
+	}
+	require.Contains(t, joinedRow, "gpt-6.3-astra")
+	require.Contains(t, joinedRow, "high")
+
+	// 5. Service CreateTask 纵深防御：scope=user 强制清空上游/管理端筛选字段并锁定 requested 口径
+	repo := newStubExportRepo()
+	reader := &stubExportReader{}
+	store := newStubExportFileStore(t)
+	cfg := &config.Config{UsageExport: config.UsageExportConfig{Enabled: true, UserDetailMaxRangeDays: 31, UserHourlyLimit: 6}}
+	svc := NewUsageExportService(repo, reader, store, nil, nil, cfg)
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	svc.nowFunc = func() time.Time { return now }
+	accID := int64(88)
+	entID := int64(55)
+	task, err := svc.CreateTask(context.Background(), CreateUsageExportTaskInput{
+		Scope:      UsageExportScopeUser,
+		ExportType: UsageExportTypeDetail,
+		CreatedBy:  1416,
+		Filters: UsageExportFilters{
+			StartTime:             now.Add(-24 * time.Hour),
+			EndTime:               now,
+			AccountID:             &accID,
+			EntitlementID:         &entID,
+			ModelFilterSource:     "upstream",
+			UpstreamModelMismatch: &mismatch,
+			RequestID:             "req_secret",
+		},
+	})
+	require.NoError(t, err)
+	require.Nil(t, task.Filters.AccountID)
+	require.Nil(t, task.Filters.EntitlementID)
+	require.Nil(t, task.Filters.UpstreamModelMismatch)
+	require.Empty(t, task.Filters.RequestID)
+	require.Equal(t, "requested", task.Filters.ModelFilterSource)
+	svc.Stop()
+
+	// 6. 普通用户失败文案绝不提及 standby / replica / read-only database 等底层拓扑词
+	for _, infraErr := range []error{ErrUsageExportReadDBUnavailable, ErrUsageExportRecoveryConflict} {
+		msg := strings.ToLower(formatTaskFailureMessage(UsageExportScopeUser, infraErr))
+		require.NotContains(t, msg, "standby")
+		require.NotContains(t, msg, "replica")
+		require.NotContains(t, msg, "read-only")
+	}
+}
