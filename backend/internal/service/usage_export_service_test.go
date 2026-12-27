@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/csv"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1103,4 +1104,144 @@ func TestUsageExportService_DetailMinWindowFallsBackToKeyset(t *testing.T) {
 	require.Equal(t, "m3", records[1][3])
 	require.Equal(t, "m2", records[2][3])
 	require.Equal(t, "m1", records[3][3])
+}
+
+func TestUsageExportService_BuildSummarySlices(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	start := time.Date(2026, 9, 30, 0, 0, 0, 0, loc)
+	end := time.Date(2026, 12, 29, 0, 0, 0, 0, loc) // 90 days
+
+	// 1. 中等用户（90 天 54 万行 = 6000 行/天）：每 4 天合一片 -> 23 片，严密衔接
+	med := buildSummarySlices(start, end, loc, 540000)
+	require.Equal(t, 23, len(med))
+	require.Equal(t, start, med[0].start)
+	for i := 1; i < len(med); i++ {
+		require.Equal(t, med[i-1].end, med[i].start)
+	}
+	require.Equal(t, end, med[len(med)-1].end)
+
+	// 2. 轻量用户（90 天 3000 行）：封顶每 14 天一片 -> 7 片
+	small := buildSummarySlices(start, end, loc, 3000)
+	require.Equal(t, 7, len(small))
+	require.Equal(t, start, small[0].start)
+	require.Equal(t, end, small[len(small)-1].end)
+
+	// 3. 超高密度全站（2 天 32 万行 = 16 万行/天）：每天预拆 4 片（6h）-> 8 片
+	denseStart := time.Date(2026, 12, 20, 0, 0, 0, 0, loc)
+	denseEnd := time.Date(2026, 12, 22, 0, 0, 0, 0, loc)
+	dense := buildSummarySlices(denseStart, denseEnd, loc, 320000)
+	require.Equal(t, 8, len(dense))
+	require.Equal(t, denseStart, dense[0].start)
+	for i := 1; i < len(dense); i++ {
+		require.Equal(t, dense[i-1].end, dense[i].start)
+	}
+	require.Equal(t, denseEnd, dense[len(dense)-1].end)
+
+	// 4. 未知行数（0）：保守按天切分（90 天 = 90 片）
+	fallback := buildSummarySlices(start, end, loc, 0)
+	require.Equal(t, 90, len(fallback))
+}
+
+func TestUsageExportService_SummaryConcurrentMultiDayAggregationAndSplit(t *testing.T) {
+	cfg := &config.Config{
+		JWT: config.JWTConfig{Secret: "test-secret"},
+		UsageExport: config.UsageExportConfig{
+			Enabled:      true,
+			BatchSleepMs: 1,
+		},
+	}
+	repo := newStubExportRepo()
+	store := newStubExportFileStore(t)
+
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	start := time.Date(2026, 12, 1, 0, 0, 0, 0, loc)
+	end := time.Date(2026, 12, 17, 0, 0, 0, 0, loc) // 16 days
+
+	var (
+		mu             sync.Mutex
+		inFlight       int
+		maxInFlight    int
+		conflictInject bool
+	)
+	reader := &stubExportReader{
+		dicts: &UsageExportDictionaries{
+			Users:    map[int64]UsageExportUserLabel{},
+			APIKeys:  map[int64]string{10: "prod-key"},
+			Groups:   map[int64]string{},
+			Accounts: map[int64]string{},
+		},
+		summaryFn: func(sliceStart, sliceEnd time.Time) ([]UsageExportSummaryRow, error) {
+			mu.Lock()
+			inFlight++
+			if inFlight > maxInFlight {
+				maxInFlight = inFlight
+			}
+			doConflict := false
+			if !conflictInject && sliceEnd.Sub(sliceStart) > 2*24*time.Hour {
+				conflictInject = true
+				doConflict = true
+			}
+			mu.Unlock()
+
+			time.Sleep(15 * time.Millisecond)
+
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+
+			if doConflict {
+				return nil, ErrUsageExportRecoveryConflict
+			}
+
+			// 按该片覆盖的小时数线性返回聚合量，验证无论是否拆片、并发合并后总量完全守恒
+			hours := int64(math.Round(sliceEnd.Sub(sliceStart).Hours()))
+			return []UsageExportSummaryRow{
+				{
+					Day:          "2026-12-01",
+					APIKeyID:     10,
+					Model:        "gpt-6.3-astra",
+					Requests:     hours,
+					InputTokens:  hours * 100,
+					OutputTokens: hours * 20,
+					OriginalCost: float64(hours) * 0.5,
+					BilledCost:   float64(hours) * 1.0,
+				},
+			}, nil
+		},
+	}
+
+	svc := NewUsageExportService(repo, reader, store, nil, nil, cfg)
+	uid := int64(1)
+	task := &UsageExportTask{
+		ID:             301,
+		Scope:          UsageExportScopeUser,
+		ExportType:     UsageExportTypeSummary,
+		Status:         UsageExportStatusRunning,
+		CreatedBy:      uid,
+		EstimatedRows:  96000, // 16 天 * 6000 行/天 -> 每 4 天 1 片，共 4 片并发跑 2 路
+		Filters:        UsageExportFilters{StartTime: start, EndTime: end, UserID: &uid},
+		SummaryGroupBy: []string{UsageExportDimDay, UsageExportDimAPIKey, UsageExportDimModel},
+		Timezone:       "Asia/Shanghai",
+		SnapshotEndAt:  end,
+	}
+	repo.tasks[task.ID] = task
+
+	rowsCount, tempPath, format, parts, err := svc.executeSummaryTask(context.Background(), task)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), rowsCount)
+	require.Equal(t, UsageExportFormatCSV, format)
+	require.Equal(t, 1, parts)
+	require.Equal(t, 2, maxInFlight, "must utilize 2-way bounded concurrency without exceeding limit")
+	require.GreaterOrEqual(t, repo.heartbeats, 1, "must refresh heartbeat on multi-day conflict split")
+
+	// 16 天 * 24 小时 = 384 requests, $384.000000 精确守恒
+	data, err := os.ReadFile(tempPath)
+	require.NoError(t, err)
+	records, err := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(data, utf8BOM))).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, records, 2)
+	require.Equal(t, "384", records[1][3])
+	require.Equal(t, "384.000000", records[1][10])
 }

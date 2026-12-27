@@ -267,9 +267,10 @@ const (
 )
 
 const (
-	// exportReadBitmapSessionTuning 在单个只读事务内启用物理有序 Bitmap Heap Scan + 200 路异步预读 + 32MB 内存排序/聚合：
-	// 法国冷盘从库实测较单页随机 Index Scan 提速 40 倍以上，且 SET LOCAL 随事务回滚自动复原，不污染连接池。
-	exportReadBitmapSessionTuning = "SET LOCAL enable_indexscan = off; SET LOCAL effective_io_concurrency = 200; SET LOCAL work_mem = '32MB'"
+	// exportReadBitmapSessionTuning 在单个只读事务内启用物理有序 Bitmap Heap Scan + 200 路异步预读 + 32MB 内存排序/聚合，
+	// 并关闭不必要的 LLVM JIT 编译开销：法国冷盘从库实测较单页随机 Index Scan 提速 40 倍以上，
+	// 且 SET LOCAL 随事务回滚自动复原，不污染连接池。
+	exportReadBitmapSessionTuning = "SET LOCAL enable_indexscan = off; SET LOCAL effective_io_concurrency = 200; SET LOCAL work_mem = '32MB'; SET LOCAL jit = off"
 )
 
 func beginExportReadOnlyBitmapTx(ctx context.Context, db *sql.DB) (*sql.Tx, error) {

@@ -388,15 +388,18 @@ func (s *UsageExportService) CreateTask(ctx context.Context, input CreateUsageEx
 		}
 	}
 
-	// 零 I/O 快慢双车道分流：
+	// 零 I/O 快慢双车道分流 + 行数预估：
+	// - 明细与汇总均用只读库 EXPLAIN 做零数据行扫描预估，辅助自适应切片大小；
 	// - 汇总报表默认走快车道（仅超大管理端跨月全站无用户筛选走慢车道）
-	// - 明细导出用只读库 EXPLAIN 规划器估算行数，> 10 万行进慢车道，<= 10 万行走快车道
+	// - 明细导出预估 > 10 万行进慢车道，<= 10 万行走快车道
 	lane := UsageExportLaneFast
 	var estimatedRows int64
+	est, estErr := s.reader.EstimateDetailRows(ctx, input.Filters, snapshotEnd)
+	if estErr == nil && est > 0 {
+		estimatedRows = est
+	}
 	if exportType == UsageExportTypeDetail {
-		est, estErr := s.reader.EstimateDetailRows(ctx, input.Filters, snapshotEnd)
 		if estErr == nil {
-			estimatedRows = est
 			if est > s.slowLaneRowThreshold() {
 				lane = UsageExportLaneSlow
 			}
@@ -1142,6 +1145,15 @@ type summaryAggKey struct {
 	billingMode   string
 }
 
+const (
+	summarySliceTargetRows    = 25000
+	summarySliceMaxDays       = 14
+	summarySliceDenseDayRows  = 80000
+	summarySliceMaxSubPerDay  = 6
+	summarySliceMaxSplitDepth = 10 // 14d / 2^10 ≈ 19.6m，保证任意多天合片均可拆细至 <= 15m 级别
+	summarySliceConcurrency   = 2  // 单汇总任务最多 2 路并发，共享法国只读池 max_open_conns=4 硬上限
+)
+
 func (s *UsageExportService) executeSummaryTask(ctx context.Context, task *UsageExportTask) (int64, string, string, int, error) {
 	isAdmin := task.Scope == UsageExportScopeAdmin
 	loc, err := time.LoadLocation(task.Timezone)
@@ -1149,17 +1161,10 @@ func (s *UsageExportService) executeSummaryTask(ctx context.Context, task *Usage
 		loc = time.UTC
 	}
 
-	slices := buildDailySlices(task.Filters.StartTime, task.SnapshotEndAt, loc)
+	slices := buildSummarySlices(task.Filters.StartTime, task.SnapshotEndAt, loc, task.EstimatedRows)
 	agg := make(map[summaryAggKey]*UsageExportSummaryRow)
 
-	for idx, sl := range slices {
-		if err := s.checkCanceled(ctx, task.ID); err != nil {
-			return 0, "", "", 0, err
-		}
-		sliceRows, err := s.fetchSummarySliceAdaptive(ctx, task, sl.start, sl.end, 0, isAdmin)
-		if err != nil {
-			return 0, "", "", 0, err
-		}
+	mergeRows := func(sliceRows []UsageExportSummaryRow) {
 		for i := range sliceRows {
 			r := sliceRows[i]
 			key := summaryAggKey{
@@ -1186,18 +1191,111 @@ func (s *UsageExportService) executeSummaryTask(ctx context.Context, task *Usage
 				agg[key] = &cp
 			}
 		}
+	}
 
-		progress := int(math.Round(float64(idx+1) / float64(max(len(slices), 1)) * 95))
-		if progress < 1 {
-			progress = 1
+	if len(slices) > 0 {
+		workers := summarySliceConcurrency
+		if workers > len(slices) {
+			workers = len(slices)
 		}
-		if progress > 95 {
-			progress = 95
-		}
-		_ = s.repo.UpdateTaskProgress(ctx, task.ID, int64(len(agg)), progress)
+		if workers <= 1 {
+			for idx, sl := range slices {
+				if err := s.checkCanceled(ctx, task.ID); err != nil {
+					return 0, "", "", 0, err
+				}
+				sliceRows, err := s.fetchSummarySliceAdaptive(ctx, task, sl.start, sl.end, 0, isAdmin)
+				if err != nil {
+					return 0, "", "", 0, err
+				}
+				mergeRows(sliceRows)
+				progress := int(math.Round(float64(idx+1) / float64(len(slices)) * 95))
+				if progress < 1 {
+					progress = 1
+				}
+				if progress > 95 {
+					progress = 95
+				}
+				_ = s.repo.UpdateTaskProgress(ctx, task.ID, int64(len(agg)), progress)
+				if idx+1 < len(slices) {
+					if err := s.sleepPacing(ctx); err != nil {
+						return 0, "", "", 0, err
+					}
+				}
+			}
+		} else {
+			runCtx, cancelRun := context.WithCancel(ctx)
+			defer cancelRun()
 
-		if idx+1 < len(slices) {
-			if err := s.sleepPacing(ctx); err != nil {
+			jobs := make(chan timeSlice, len(slices))
+			for _, sl := range slices {
+				jobs <- sl
+			}
+			close(jobs)
+
+			var (
+				aggMu           sync.Mutex
+				progressMu      sync.Mutex
+				completedSlices int
+				lastDone        int
+				firstErr        error
+				wg              sync.WaitGroup
+			)
+
+			recordErr := func(err error) {
+				aggMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				aggMu.Unlock()
+				cancelRun()
+			}
+
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for sl := range jobs {
+						if runCtx.Err() != nil {
+							return
+						}
+						sliceRows, err := s.fetchSummarySliceAdaptive(runCtx, task, sl.start, sl.end, 0, isAdmin)
+						if err != nil {
+							recordErr(err)
+							return
+						}
+
+						aggMu.Lock()
+						mergeRows(sliceRows)
+						completedSlices++
+						curDone := completedSlices
+						curAggLen := int64(len(agg))
+						aggMu.Unlock()
+
+						progress := int(math.Round(float64(curDone) / float64(len(slices)) * 95))
+						if progress < 1 {
+							progress = 1
+						}
+						if progress > 95 {
+							progress = 95
+						}
+						progressMu.Lock()
+						if curDone > lastDone {
+							lastDone = curDone
+							_ = s.repo.UpdateTaskProgress(runCtx, task.ID, curAggLen, progress)
+						}
+						progressMu.Unlock()
+
+						if err := s.sleepPacing(runCtx); err != nil {
+							return
+						}
+					}
+				}()
+			}
+			wg.Wait()
+			if firstErr != nil {
+				return 0, "", "", 0, firstErr
+			}
+			if err := ctx.Err(); err != nil {
 				return 0, "", "", 0, err
 			}
 		}
@@ -1313,23 +1411,24 @@ func (s *UsageExportService) fetchSummarySliceAdaptive(
 	// 发生从库冲突/超时拆分时立刻刷新心跳，防止递归细拆总耗时超过 stale_running_seconds 被误抢占
 	_ = s.repo.TouchTaskHeartbeat(ctx, task.ID)
 	dur := sliceEnd.Sub(sliceStart)
-	if dur > 15*time.Minute && depth < 6 {
-		mid := sliceStart.Add(dur / 2)
-		logger.L().Info("usage_export: splitting summary slice after standby conflict/timeout",
-			zap.Int64("task_id", task.ID),
-			zap.Int("depth", depth),
-			zap.Duration("slice_duration", dur),
-			zap.Error(err),
-		)
-		left, err := s.fetchSummarySliceAdaptive(ctx, task, sliceStart, mid, depth+1, isAdmin)
-		if err != nil {
-			return nil, err
+	if dur > 15*time.Minute && depth < summarySliceMaxSplitDepth {
+		if mid, ok := bisectTimeWindowMicros(sliceStart, sliceEnd); ok {
+			logger.L().Info("usage_export: splitting summary slice after standby conflict/timeout",
+				zap.Int64("task_id", task.ID),
+				zap.Int("depth", depth),
+				zap.Duration("slice_duration", dur),
+				zap.Error(err),
+			)
+			left, err := s.fetchSummarySliceAdaptive(ctx, task, sliceStart, mid, depth+1, isAdmin)
+			if err != nil {
+				return nil, err
+			}
+			right, err := s.fetchSummarySliceAdaptive(ctx, task, mid, sliceEnd, depth+1, isAdmin)
+			if err != nil {
+				return nil, err
+			}
+			return append(left, right...), nil
 		}
-		right, err := s.fetchSummarySliceAdaptive(ctx, task, mid, sliceEnd, depth+1, isAdmin)
-		if err != nil {
-			return nil, err
-		}
-		return append(left, right...), nil
 	}
 	// 最小切片粒度仍冲突时退避重试 2 次
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -1355,6 +1454,76 @@ func (s *UsageExportService) fetchSummarySliceAdaptive(
 type timeSlice struct {
 	start time.Time
 	end   time.Time
+}
+
+func buildSummarySlices(start, end time.Time, loc *time.Location, estimatedRows int64) []timeSlice {
+	days := buildDailySlices(start, end, loc)
+	if len(days) == 0 || estimatedRows <= 0 {
+		return days
+	}
+
+	avgRowsPerDay := float64(estimatedRows) / float64(len(days))
+	// 极高密度（> 8 万行/天，如全站汇总或超级大户）：先在单天内按 4~6 小时预切分，避免单片直接撞 15s 超时。
+	if avgRowsPerDay > summarySliceDenseDayRows {
+		subPerDay := int(math.Ceil(avgRowsPerDay / 40000.0))
+		if subPerDay < 2 {
+			subPerDay = 2
+		}
+		if subPerDay > summarySliceMaxSubPerDay {
+			subPerDay = summarySliceMaxSubPerDay
+		}
+		out := make([]timeSlice, 0, len(days)*subPerDay)
+		for _, d := range days {
+			dur := d.end.Sub(d.start)
+			if dur <= 30*time.Minute {
+				out = append(out, d)
+				continue
+			}
+			step := (dur / time.Duration(subPerDay)).Truncate(time.Microsecond)
+			if step <= 0 {
+				out = append(out, d)
+				continue
+			}
+			cur := d.start
+			for i := 0; i < subPerDay && cur.Before(d.end); i++ {
+				next := cur.Add(step).Truncate(time.Microsecond)
+				if i == subPerDay-1 || !next.Before(d.end) || !next.After(cur) {
+					next = d.end
+				}
+				out = append(out, timeSlice{start: cur, end: next})
+				cur = next
+			}
+		}
+		return out
+	}
+
+	// 常规与中等密度：将连续多天合并成目标 ~2.5 万原始行的合片（上限 14 天），大幅削减跨洋 RTT 往返次数。
+	daysPerSlice := summarySliceMaxDays
+	if avgRowsPerDay > 0 {
+		daysPerSlice = int(math.Floor(float64(summarySliceTargetRows) / avgRowsPerDay))
+	}
+	if daysPerSlice < 1 {
+		daysPerSlice = 1
+	}
+	if daysPerSlice > summarySliceMaxDays {
+		daysPerSlice = summarySliceMaxDays
+	}
+	if daysPerSlice <= 1 || len(days) <= 1 {
+		return days
+	}
+
+	merged := make([]timeSlice, 0, (len(days)+daysPerSlice-1)/daysPerSlice)
+	for i := 0; i < len(days); i += daysPerSlice {
+		endIdx := i + daysPerSlice - 1
+		if endIdx >= len(days) {
+			endIdx = len(days) - 1
+		}
+		merged = append(merged, timeSlice{
+			start: days[i].start,
+			end:   days[endIdx].end,
+		})
+	}
+	return merged
 }
 
 func buildDailySlices(start, end time.Time, loc *time.Location) []timeSlice {
