@@ -170,7 +170,7 @@ func (h *UsageExportHandler) CreateTask(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, dto.UsageExportTaskFromService(task))
+	response.Success(c, dto.UsageExportTaskFromServiceForUser(task))
 }
 
 // ListTasks 列出当前用户自己的导出任务
@@ -198,7 +198,7 @@ func (h *UsageExportHandler) ListTasks(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, dto.UsageExportTasksFromService(tasks), result.Total, page, pageSize)
+	response.Paginated(c, dto.UsageExportTasksFromServiceForUser(tasks), result.Total, page, pageSize)
 }
 
 // CancelTask 取消当前用户未完成的导出任务

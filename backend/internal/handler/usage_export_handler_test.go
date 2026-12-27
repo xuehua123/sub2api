@@ -264,4 +264,29 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	req3 := httptest.NewRequest(http.MethodGet, body.Data.URL+"tampered", nil)
 	r.ServeHTTP(rec3, req3)
 	require.Equal(t, http.StatusUnauthorized, rec3.Code)
+
+	// 4. 普通用户列表接口脱敏：不泄露 read_source / storage_driver / estimated_rows / canceled_by / account_id / model_filter_source
+	accID := int64(88)
+	canceler := int64(1)
+	repo.task.ReadSource = service.UsageExportReadSourceReplica
+	repo.task.StorageDriver = service.UsageExportStorageLocal
+	repo.task.EstimatedRows = 99999
+	repo.task.CanceledBy = &canceler
+	repo.task.Filters.AccountID = &accID
+	repo.task.Filters.ModelFilterSource = "requested"
+	recList := httptest.NewRecorder()
+	r.ServeHTTP(recList, httptest.NewRequest(http.MethodGet, "/api/v1/usage/export-tasks", nil))
+	require.Equal(t, http.StatusOK, recList.Code)
+	listRaw := recList.Body.String()
+	for _, forbiddenKey := range []string{
+		"read_source",
+		"storage_driver",
+		"estimated_rows",
+		"canceled_by",
+		"account_id",
+		"model_filter_source",
+		"\"replica\"",
+	} {
+		require.NotContains(t, listRaw, forbiddenKey, "user list response leaked internal field %q", forbiddenKey)
+	}
 }
