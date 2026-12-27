@@ -161,6 +161,19 @@ func (r *handlerTestSettingRepo) Delete(_ context.Context, key string) error {
 	return nil
 }
 
+type handlerTestUserRepo struct {
+	service.UserRepository
+	users map[int64]*service.User
+}
+
+func (r *handlerTestUserRepo) GetByID(_ context.Context, id int64) (*service.User, error) {
+	if u, ok := r.users[id]; ok {
+		cp := *u
+		return &cp, nil
+	}
+	return nil, service.ErrUserNotFound
+}
+
 func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cfg := &config.Config{
@@ -195,7 +208,13 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	svc := service.NewUsageExportService(repo, handlerTestExportReader{}, handlerTestExportStore{content: []byte("\xef\xbb\xbfDay,Cost\n")}, nil, nil, cfg)
 	settingRepo := &handlerTestSettingRepo{values: map[string]string{}}
 	settingSvc := service.NewSettingService(settingRepo, cfg)
-	h := NewUsageExportHandler(svc, nil, settingSvc)
+	userRepo := &handlerTestUserRepo{
+		users: map[int64]*service.User{
+			1416: {ID: 1416, Email: "vip@example.com", Role: service.RoleUser, Status: service.StatusActive, UsageExportEnabled: false},
+		},
+	}
+	userSvc := service.NewUserService(userRepo, settingRepo, nil, nil)
+	h := NewUsageExportHandler(svc, nil, settingSvc, userSvc)
 
 	r := gin.New()
 	r.GET("/api/v1/usage-export-files/:id", h.DownloadSignedFile)
@@ -225,7 +244,7 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	require.Equal(t, "no", recAdminDL.Header().Get("X-Accel-Buffering"))
 	require.Equal(t, "\xef\xbb\xbfDay,Cost\n", recAdminDL.Body.String())
 
-	// 恢复为用户任务并开启后台开关
+	// 恢复为用户任务：全局关闭且该用户未开单独开关时，签名直链返回 403
 	repo.task.Scope = service.UsageExportScopeUser
 	userSignedWhileDisabled, _, err := svc.CreateDownloadTicket(context.Background(), 77, service.UsageExportScopeUser, 1416)
 	require.NoError(t, err)
@@ -233,6 +252,18 @@ func TestUsageExportHandler_SignedDownloadAndOwnership(t *testing.T) {
 	r.ServeHTTP(recUserSignedBlocked, httptest.NewRequest(http.MethodGet, userSignedWhileDisabled, nil))
 	require.Equal(t, http.StatusForbidden, recUserSignedBlocked.Code)
 
+	// 0.5 全局开关仍关闭，但管理员在用户编辑中单独为 1416 开启 usage_export_enabled：列表、签发链接与签名直链全部放行
+	userRepo.users[1416].UsageExportEnabled = true
+	recPerUserList := httptest.NewRecorder()
+	r.ServeHTTP(recPerUserList, httptest.NewRequest(http.MethodGet, "/api/v1/usage/export-tasks", nil))
+	require.Equal(t, http.StatusOK, recPerUserList.Code)
+
+	recPerUserSigned := httptest.NewRecorder()
+	r.ServeHTTP(recPerUserSigned, httptest.NewRequest(http.MethodGet, userSignedWhileDisabled, nil))
+	require.Equal(t, http.StatusOK, recPerUserSigned.Code)
+
+	// 关闭单用户开关并开启全局开关，同样应放行
+	userRepo.users[1416].UsageExportEnabled = false
 	settingRepo.values[service.SettingKeyUsageExportUserEnabled] = "true"
 
 	// 1. 开启后正常签发短时下载链接

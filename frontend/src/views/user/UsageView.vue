@@ -752,6 +752,7 @@
 import { ref, computed, reactive, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { FeatureFlags, resolveFeatureFlag } from '@/utils/featureFlags'
 import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -803,6 +804,7 @@ import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const { convertUsdToCnyForLog, convertUsdToCny, formatCny } = useCurrencyResolver()
 
 let abortController: AbortController | null = null
@@ -1271,7 +1273,11 @@ const hideTokenTooltip = () => {
 // ── Error Requests Tab ──────────────────────────────────────────────────────
 const activeTab = ref<'usage' | 'errors'>('usage')
 const errorViewEnabled = computed(() => appStore.cachedPublicSettings?.allow_user_view_error_requests ?? false)
-const userExportEnabled = computed(() => appStore.cachedPublicSettings?.usage_export_user_enabled === true)
+const userExportEnabled = computed(
+  () =>
+    appStore.cachedPublicSettings?.usage_export_user_enabled === true ||
+    authStore.user?.usage_export_enabled === true
+)
 
 const errorRows = ref<UserErrorRequest[]>([])
 const errorLoading = ref(false)

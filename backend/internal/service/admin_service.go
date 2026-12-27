@@ -181,6 +181,7 @@ type CreateUserInput struct {
 	RestrictToAllowedGroups bool
 	RestrictPublicGroups    bool
 	PaymentDisabled         bool
+	UsageExportEnabled      bool
 	// ActorAdminID 执行本次操作的管理员ID(来自JWT)，仅用于权限敏感操作的审计日志。
 	ActorAdminID int64
 }
@@ -199,6 +200,7 @@ type UpdateUserInput struct {
 	RestrictToAllowedGroups *bool
 	RestrictPublicGroups    *bool
 	PaymentDisabled         *bool
+	UsageExportEnabled      *bool
 	// GroupRates 用户专属分组倍率配置
 	// map[groupID]*rate，nil 表示删除该分组的专属倍率
 	GroupRates      map[int64]*float64

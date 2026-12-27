@@ -264,6 +264,20 @@ func (_u *UserUpdate) SetNillablePaymentDisabled(v *bool) *UserUpdate {
 	return _u
 }
 
+// SetUsageExportEnabled sets the "usage_export_enabled" field.
+func (_u *UserUpdate) SetUsageExportEnabled(v bool) *UserUpdate {
+	_u.mutation.SetUsageExportEnabled(v)
+	return _u
+}
+
+// SetNillableUsageExportEnabled sets the "usage_export_enabled" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableUsageExportEnabled(v *bool) *UserUpdate {
+	if v != nil {
+		_u.SetUsageExportEnabled(*v)
+	}
+	return _u
+}
+
 // SetUsername sets the "username" field.
 func (_u *UserUpdate) SetUsername(v string) *UserUpdate {
 	_u.mutation.SetUsername(v)
@@ -1600,6 +1614,9 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.PaymentDisabled(); ok {
 		_spec.SetField(user.FieldPaymentDisabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.UsageExportEnabled(); ok {
+		_spec.SetField(user.FieldUsageExportEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Username(); ok {
 		_spec.SetField(user.FieldUsername, field.TypeString, value)
@@ -3070,6 +3087,20 @@ func (_u *UserUpdateOne) SetNillablePaymentDisabled(v *bool) *UserUpdateOne {
 	return _u
 }
 
+// SetUsageExportEnabled sets the "usage_export_enabled" field.
+func (_u *UserUpdateOne) SetUsageExportEnabled(v bool) *UserUpdateOne {
+	_u.mutation.SetUsageExportEnabled(v)
+	return _u
+}
+
+// SetNillableUsageExportEnabled sets the "usage_export_enabled" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableUsageExportEnabled(v *bool) *UserUpdateOne {
+	if v != nil {
+		_u.SetUsageExportEnabled(*v)
+	}
+	return _u
+}
+
 // SetUsername sets the "username" field.
 func (_u *UserUpdateOne) SetUsername(v string) *UserUpdateOne {
 	_u.mutation.SetUsername(v)
@@ -4436,6 +4467,9 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if value, ok := _u.mutation.PaymentDisabled(); ok {
 		_spec.SetField(user.FieldPaymentDisabled, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.UsageExportEnabled(); ok {
+		_spec.SetField(user.FieldUsageExportEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Username(); ok {
 		_spec.SetField(user.FieldUsername, field.TypeString, value)

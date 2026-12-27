@@ -3611,48 +3611,52 @@ func init() {
 	userDescPaymentDisabled := userFields[10].Descriptor()
 	// user.DefaultPaymentDisabled holds the default value on creation for the payment_disabled field.
 	user.DefaultPaymentDisabled = userDescPaymentDisabled.Default.(bool)
+	// userDescUsageExportEnabled is the schema descriptor for usage_export_enabled field.
+	userDescUsageExportEnabled := userFields[11].Descriptor()
+	// user.DefaultUsageExportEnabled holds the default value on creation for the usage_export_enabled field.
+	user.DefaultUsageExportEnabled = userDescUsageExportEnabled.Default.(bool)
 	// userDescUsername is the schema descriptor for username field.
-	userDescUsername := userFields[11].Descriptor()
+	userDescUsername := userFields[12].Descriptor()
 	// user.DefaultUsername holds the default value on creation for the username field.
 	user.DefaultUsername = userDescUsername.Default.(string)
 	// user.UsernameValidator is a validator for the "username" field. It is called by the builders before save.
 	user.UsernameValidator = userDescUsername.Validators[0].(func(string) error)
 	// userDescNotes is the schema descriptor for notes field.
-	userDescNotes := userFields[12].Descriptor()
+	userDescNotes := userFields[13].Descriptor()
 	// user.DefaultNotes holds the default value on creation for the notes field.
 	user.DefaultNotes = userDescNotes.Default.(string)
 	// userDescTotpEnabled is the schema descriptor for totp_enabled field.
-	userDescTotpEnabled := userFields[14].Descriptor()
+	userDescTotpEnabled := userFields[15].Descriptor()
 	// user.DefaultTotpEnabled holds the default value on creation for the totp_enabled field.
 	user.DefaultTotpEnabled = userDescTotpEnabled.Default.(bool)
 	// userDescReferralEnabled is the schema descriptor for referral_enabled field.
-	userDescReferralEnabled := userFields[16].Descriptor()
+	userDescReferralEnabled := userFields[17].Descriptor()
 	// user.DefaultReferralEnabled holds the default value on creation for the referral_enabled field.
 	user.DefaultReferralEnabled = userDescReferralEnabled.Default.(bool)
 	// userDescSignupSource is the schema descriptor for signup_source field.
-	userDescSignupSource := userFields[17].Descriptor()
+	userDescSignupSource := userFields[18].Descriptor()
 	// user.DefaultSignupSource holds the default value on creation for the signup_source field.
 	user.DefaultSignupSource = userDescSignupSource.Default.(string)
 	// user.SignupSourceValidator is a validator for the "signup_source" field. It is called by the builders before save.
 	user.SignupSourceValidator = userDescSignupSource.Validators[0].(func(string) error)
 	// userDescBalanceNotifyEnabled is the schema descriptor for balance_notify_enabled field.
-	userDescBalanceNotifyEnabled := userFields[20].Descriptor()
+	userDescBalanceNotifyEnabled := userFields[21].Descriptor()
 	// user.DefaultBalanceNotifyEnabled holds the default value on creation for the balance_notify_enabled field.
 	user.DefaultBalanceNotifyEnabled = userDescBalanceNotifyEnabled.Default.(bool)
 	// userDescBalanceNotifyThresholdType is the schema descriptor for balance_notify_threshold_type field.
-	userDescBalanceNotifyThresholdType := userFields[21].Descriptor()
+	userDescBalanceNotifyThresholdType := userFields[22].Descriptor()
 	// user.DefaultBalanceNotifyThresholdType holds the default value on creation for the balance_notify_threshold_type field.
 	user.DefaultBalanceNotifyThresholdType = userDescBalanceNotifyThresholdType.Default.(string)
 	// userDescBalanceNotifyExtraEmails is the schema descriptor for balance_notify_extra_emails field.
-	userDescBalanceNotifyExtraEmails := userFields[23].Descriptor()
+	userDescBalanceNotifyExtraEmails := userFields[24].Descriptor()
 	// user.DefaultBalanceNotifyExtraEmails holds the default value on creation for the balance_notify_extra_emails field.
 	user.DefaultBalanceNotifyExtraEmails = userDescBalanceNotifyExtraEmails.Default.(string)
 	// userDescTotalRecharged is the schema descriptor for total_recharged field.
-	userDescTotalRecharged := userFields[24].Descriptor()
+	userDescTotalRecharged := userFields[25].Descriptor()
 	// user.DefaultTotalRecharged holds the default value on creation for the total_recharged field.
 	user.DefaultTotalRecharged = userDescTotalRecharged.Default.(float64)
 	// userDescRpmLimit is the schema descriptor for rpm_limit field.
-	userDescRpmLimit := userFields[25].Descriptor()
+	userDescRpmLimit := userFields[26].Descriptor()
 	// user.DefaultRpmLimit holds the default value on creation for the rpm_limit field.
 	user.DefaultRpmLimit = userDescRpmLimit.Default.(int)
 	userallowedgroupFields := schema.UserAllowedGroup{}.Fields()

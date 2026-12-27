@@ -21,6 +21,7 @@ type User struct {
 	AllowedGroups           []int64    `json:"allowed_groups"`
 	RestrictToAllowedGroups bool       `json:"restrict_to_allowed_groups"`
 	PaymentDisabled         bool       `json:"payment_disabled"`
+	UsageExportEnabled      bool       `json:"usage_export_enabled"`
 	ReferralEnabled         bool       `json:"referral_enabled"`
 	DefaultChatAPIKeyID     *int64     `json:"default_chat_api_key_id,omitempty"`
 	LastActiveAt            *time.Time `json:"last_active_at,omitempty"`

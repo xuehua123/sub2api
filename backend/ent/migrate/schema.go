@@ -3355,6 +3355,7 @@ var (
 		{Name: "restrict_to_allowed_groups", Type: field.TypeBool, Default: false},
 		{Name: "restrict_public_groups", Type: field.TypeBool, Default: false},
 		{Name: "payment_disabled", Type: field.TypeBool, Default: false},
+		{Name: "usage_export_enabled", Type: field.TypeBool, Default: false},
 		{Name: "username", Type: field.TypeString, Size: 100, Default: ""},
 		{Name: "notes", Type: field.TypeString, Default: "", SchemaType: map[string]string{"postgres": "text"}},
 		{Name: "totp_secret_encrypted", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},

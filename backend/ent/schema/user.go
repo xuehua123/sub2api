@@ -74,6 +74,10 @@ func (User) Fields() []ent.Field {
 		// orders; the frontend also hides and guards payment entry points.
 		field.Bool("payment_disabled").
 			Default(false),
+		// User-level async usage export allow switch. When global usage_export_user_enabled
+		// is off, admins can grant export access to individual users here.
+		field.Bool("usage_export_enabled").
+			Default(false),
 
 		// Optional profile fields (added later; default '' in DB migration)
 		field.String("username").

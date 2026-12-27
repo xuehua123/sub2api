@@ -107,6 +107,7 @@ type UserUpdateFields struct {
 	RestrictToAllowedGroups bool
 	RestrictPublicGroups    bool
 	PaymentDisabled         bool
+	UsageExportEnabled      bool
 	SignupSource            bool
 	LastLoginAt             bool
 	LastActiveAt            bool
@@ -1060,6 +1061,18 @@ func (s *UserService) GetByID(ctx context.Context, id int64) (*User, error) {
 		return nil, fmt.Errorf("get user avatar: %w", err)
 	}
 	return user, nil
+}
+
+// IsUsageExportEnabled 轻量检查单个用户是否激活且拥有异步导出权限（避免额外查询头像等无关字段）。
+func (s *UserService) IsUsageExportEnabled(ctx context.Context, id int64) (bool, error) {
+	if s == nil || s.userRepo == nil || id <= 0 {
+		return false, nil
+	}
+	user, err := s.userRepo.GetByID(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	return user != nil && user.IsActive() && user.UsageExportEnabled, nil
 }
 
 func normalizeLoadedUserTokenVersion(user *User) {

@@ -591,7 +591,9 @@ export default {
         restrictToAllowedGroups: 'Exclusive groups only',
         restrictToAllowedGroupsHint: 'Only authorized exclusive groups can be used: balance-backed groups selected in User Group Configuration, plus exclusive groups granted by an active subscription or entitlement. Public groups and existing unauthorized API keys are rejected.',
         paymentDisabled: 'Disable user payments',
-        paymentDisabledHint: 'Hides purchase and order entries, blocks payment pages, and makes the backend reject new payment orders for this user.'
+        paymentDisabledHint: 'Hides purchase and order entries, blocks payment pages, and makes the backend reject new payment orders for this user.',
+        usageExportEnabled: 'Allow async usage export',
+        usageExportEnabledHint: 'Grants this user access to export their own usage summaries and detail logs even when global user export is turned off.'
       },
       columns: {
         user: 'User',

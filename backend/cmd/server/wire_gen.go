@@ -195,7 +195,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	usageExportReader := repository.NewUsageExportReader(exportReadDB)
 	usageExportFileStore := repository.NewUsageExportFileStore(configConfig)
 	usageExportService := service.ProvideUsageExportService(usageExportRepository, usageExportReader, usageExportFileStore, timingWheelService, channelService, configConfig)
-	usageExportHandler := handler.NewUsageExportHandler(usageExportService, apiKeyService, settingService)
+	usageExportHandler := handler.NewUsageExportHandler(usageExportService, apiKeyService, settingService, userService)
 	redeemHandler := handler.NewRedeemHandler(redeemService)
 	subscriptionHandler := handler.NewSubscriptionHandler(subscriptionService)
 	entitlementHandler := handler.NewEntitlementHandler(subscriptionEntitlementService, settingService)

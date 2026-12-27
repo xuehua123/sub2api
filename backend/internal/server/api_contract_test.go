@@ -78,6 +78,7 @@ func TestAPIContracts(t *testing.T) {
 					"allowed_groups": null,
 					"restrict_to_allowed_groups": false,
 					"payment_disabled": false,
+					"usage_export_enabled": false,
 					"referral_enabled": false,
 					"created_at": "2025-01-02T03:04:05Z",
 					"updated_at": "2025-01-02T03:04:05Z",

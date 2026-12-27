@@ -224,6 +224,20 @@ func (_c *UserCreate) SetNillablePaymentDisabled(v *bool) *UserCreate {
 	return _c
 }
 
+// SetUsageExportEnabled sets the "usage_export_enabled" field.
+func (_c *UserCreate) SetUsageExportEnabled(v bool) *UserCreate {
+	_c.mutation.SetUsageExportEnabled(v)
+	return _c
+}
+
+// SetNillableUsageExportEnabled sets the "usage_export_enabled" field if the given value is not nil.
+func (_c *UserCreate) SetNillableUsageExportEnabled(v *bool) *UserCreate {
+	if v != nil {
+		_c.SetUsageExportEnabled(*v)
+	}
+	return _c
+}
+
 // SetUsername sets the "username" field.
 func (_c *UserCreate) SetUsername(v string) *UserCreate {
 	_c.mutation.SetUsername(v)
@@ -911,6 +925,10 @@ func (_c *UserCreate) defaults() error {
 		v := user.DefaultPaymentDisabled
 		_c.mutation.SetPaymentDisabled(v)
 	}
+	if _, ok := _c.mutation.UsageExportEnabled(); !ok {
+		v := user.DefaultUsageExportEnabled
+		_c.mutation.SetUsageExportEnabled(v)
+	}
 	if _, ok := _c.mutation.Username(); !ok {
 		v := user.DefaultUsername
 		_c.mutation.SetUsername(v)
@@ -1011,6 +1029,9 @@ func (_c *UserCreate) check() error {
 	}
 	if _, ok := _c.mutation.PaymentDisabled(); !ok {
 		return &ValidationError{Name: "payment_disabled", err: errors.New(`ent: missing required field "User.payment_disabled"`)}
+	}
+	if _, ok := _c.mutation.UsageExportEnabled(); !ok {
+		return &ValidationError{Name: "usage_export_enabled", err: errors.New(`ent: missing required field "User.usage_export_enabled"`)}
 	}
 	if _, ok := _c.mutation.Username(); !ok {
 		return &ValidationError{Name: "username", err: errors.New(`ent: missing required field "User.username"`)}
@@ -1134,6 +1155,10 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.PaymentDisabled(); ok {
 		_spec.SetField(user.FieldPaymentDisabled, field.TypeBool, value)
 		_node.PaymentDisabled = value
+	}
+	if value, ok := _c.mutation.UsageExportEnabled(); ok {
+		_spec.SetField(user.FieldUsageExportEnabled, field.TypeBool, value)
+		_node.UsageExportEnabled = value
 	}
 	if value, ok := _c.mutation.Username(); ok {
 		_spec.SetField(user.FieldUsername, field.TypeString, value)
@@ -1859,6 +1884,18 @@ func (u *UserUpsert) UpdatePaymentDisabled() *UserUpsert {
 	return u
 }
 
+// SetUsageExportEnabled sets the "usage_export_enabled" field.
+func (u *UserUpsert) SetUsageExportEnabled(v bool) *UserUpsert {
+	u.Set(user.FieldUsageExportEnabled, v)
+	return u
+}
+
+// UpdateUsageExportEnabled sets the "usage_export_enabled" field to the value that was provided on create.
+func (u *UserUpsert) UpdateUsageExportEnabled() *UserUpsert {
+	u.SetExcluded(user.FieldUsageExportEnabled)
+	return u
+}
+
 // SetUsername sets the "username" field.
 func (u *UserUpsert) SetUsername(v string) *UserUpsert {
 	u.Set(user.FieldUsername, v)
@@ -2353,6 +2390,20 @@ func (u *UserUpsertOne) SetPaymentDisabled(v bool) *UserUpsertOne {
 func (u *UserUpsertOne) UpdatePaymentDisabled() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdatePaymentDisabled()
+	})
+}
+
+// SetUsageExportEnabled sets the "usage_export_enabled" field.
+func (u *UserUpsertOne) SetUsageExportEnabled(v bool) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetUsageExportEnabled(v)
+	})
+}
+
+// UpdateUsageExportEnabled sets the "usage_export_enabled" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateUsageExportEnabled() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateUsageExportEnabled()
 	})
 }
 
@@ -3054,6 +3105,20 @@ func (u *UserUpsertBulk) SetPaymentDisabled(v bool) *UserUpsertBulk {
 func (u *UserUpsertBulk) UpdatePaymentDisabled() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdatePaymentDisabled()
+	})
+}
+
+// SetUsageExportEnabled sets the "usage_export_enabled" field.
+func (u *UserUpsertBulk) SetUsageExportEnabled(v bool) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetUsageExportEnabled(v)
+	})
+}
+
+// UpdateUsageExportEnabled sets the "usage_export_enabled" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateUsageExportEnabled() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateUsageExportEnabled()
 	})
 }
 

@@ -118,11 +118,23 @@ const appStoreState = vi.hoisted(() => ({
   cachedPublicSettings: { allow_user_view_error_requests: true } as Record<string, unknown>,
 }))
 
+const authStoreState = vi.hoisted(() => ({
+  user: { id: 1, usage_export_enabled: false } as Record<string, unknown> | null,
+}))
+
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError, showWarning, showSuccess, showInfo,
     get cachedPublicSettings() {
       return appStoreState.cachedPublicSettings
+    },
+  }),
+}))
+
+vi.mock('@/stores/auth', () => ({
+  useAuthStore: () => ({
+    get user() {
+      return authStoreState.user
     },
   }),
 }))
@@ -903,6 +915,14 @@ describe('UsageView API key pagination', () => {
     expect(query).not.toHaveBeenCalled()
     appStoreState.cachedPublicSettings = { allow_user_view_error_requests: true }
     wrapper.unmount()
+
+    // 全局关闭但单用户开启 usage_export_enabled 时，该用户也应能看到并打开导出中心
+    authStoreState.user = { id: 1, usage_export_enabled: true }
+    const vipWrapper = mountUsageView()
+    await flushPromises()
+    expect(vipWrapper.find('[data-test="user-export-usage-btn"]').exists()).toBe(true)
+    authStoreState.user = { id: 1, usage_export_enabled: false }
+    vipWrapper.unmount()
   })
 })
 

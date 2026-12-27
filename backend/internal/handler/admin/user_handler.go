@@ -72,6 +72,7 @@ type CreateUserRequest struct {
 	RestrictToAllowedGroups bool     `json:"restrict_to_allowed_groups"`
 	RestrictPublicGroups    bool     `json:"restrict_public_groups"`
 	PaymentDisabled         bool     `json:"payment_disabled"`
+	UsageExportEnabled      bool     `json:"usage_export_enabled"`
 }
 
 // UpdateUserRequest represents admin update user request
@@ -90,6 +91,7 @@ type UpdateUserRequest struct {
 	RestrictToAllowedGroups *bool    `json:"restrict_to_allowed_groups"`
 	RestrictPublicGroups    *bool    `json:"restrict_public_groups"`
 	PaymentDisabled         *bool    `json:"payment_disabled"`
+	UsageExportEnabled      *bool    `json:"usage_export_enabled"`
 	// GroupRates 用户专属分组倍率配置
 	// map[groupID]*rate，nil 表示删除该分组的专属倍率
 	GroupRates      map[int64]*float64 `json:"group_rates"`
@@ -317,6 +319,7 @@ func (h *UserHandler) Create(c *gin.Context) {
 		RestrictToAllowedGroups: req.RestrictToAllowedGroups,
 		RestrictPublicGroups:    req.RestrictPublicGroups,
 		PaymentDisabled:         req.PaymentDisabled,
+		UsageExportEnabled:      req.UsageExportEnabled,
 		ActorAdminID:            getAdminIDFromContext(c),
 	})
 	if err != nil {
@@ -378,6 +381,7 @@ func (h *UserHandler) Update(c *gin.Context) {
 		RestrictToAllowedGroups: req.RestrictToAllowedGroups,
 		RestrictPublicGroups:    req.RestrictPublicGroups,
 		PaymentDisabled:         req.PaymentDisabled,
+		UsageExportEnabled:      req.UsageExportEnabled,
 		GroupRates:              req.GroupRates,
 		ReferralEnabled:         req.ReferralEnabled,
 		ActorAdminID:            getAdminIDFromContext(c),

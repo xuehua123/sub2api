@@ -154,6 +154,7 @@ func (r *userRepository) create(ctx context.Context, userIn *service.User, guard
 		SetRestrictToAllowedGroups(userIn.RestrictToAllowedGroups).
 		SetRestrictPublicGroups(userIn.RestrictPublicGroups).
 		SetPaymentDisabled(userIn.PaymentDisabled).
+		SetUsageExportEnabled(userIn.UsageExportEnabled).
 		SetNillableDefaultChatAPIKeyID(userIn.DefaultChatAPIKeyID).
 		SetSignupSource(userSignupSourceOrDefault(userIn.SignupSource)).
 		SetNillableLastLoginAt(userIn.LastLoginAt).
@@ -338,6 +339,9 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User, field
 	}
 	if fields.PaymentDisabled {
 		updateOp = updateOp.SetPaymentDisabled(userIn.PaymentDisabled)
+	}
+	if fields.UsageExportEnabled {
+		updateOp = updateOp.SetUsageExportEnabled(userIn.UsageExportEnabled)
 	}
 	if fields.BalanceNotifySettings {
 		updateOp = updateOp.

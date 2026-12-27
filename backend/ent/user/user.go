@@ -43,6 +43,8 @@ const (
 	FieldRestrictPublicGroups = "restrict_public_groups"
 	// FieldPaymentDisabled holds the string denoting the payment_disabled field in the database.
 	FieldPaymentDisabled = "payment_disabled"
+	// FieldUsageExportEnabled holds the string denoting the usage_export_enabled field in the database.
+	FieldUsageExportEnabled = "usage_export_enabled"
 	// FieldUsername holds the string denoting the username field in the database.
 	FieldUsername = "username"
 	// FieldNotes holds the string denoting the notes field in the database.
@@ -335,6 +337,7 @@ var Columns = []string{
 	FieldRestrictToAllowedGroups,
 	FieldRestrictPublicGroups,
 	FieldPaymentDisabled,
+	FieldUsageExportEnabled,
 	FieldUsername,
 	FieldNotes,
 	FieldTotpSecretEncrypted,
@@ -406,6 +409,8 @@ var (
 	DefaultRestrictPublicGroups bool
 	// DefaultPaymentDisabled holds the default value on creation for the "payment_disabled" field.
 	DefaultPaymentDisabled bool
+	// DefaultUsageExportEnabled holds the default value on creation for the "usage_export_enabled" field.
+	DefaultUsageExportEnabled bool
 	// DefaultUsername holds the default value on creation for the "username" field.
 	DefaultUsername string
 	// UsernameValidator is a validator for the "username" field. It is called by the builders before save.
@@ -508,6 +513,11 @@ func ByRestrictPublicGroups(opts ...sql.OrderTermOption) OrderOption {
 // ByPaymentDisabled orders the results by the payment_disabled field.
 func ByPaymentDisabled(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPaymentDisabled, opts...).ToFunc()
+}
+
+// ByUsageExportEnabled orders the results by the usage_export_enabled field.
+func ByUsageExportEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUsageExportEnabled, opts...).ToFunc()
 }
 
 // ByUsername orders the results by the username field.

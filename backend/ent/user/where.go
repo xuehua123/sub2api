@@ -125,6 +125,11 @@ func PaymentDisabled(v bool) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldPaymentDisabled, v))
 }
 
+// UsageExportEnabled applies equality check predicate on the "usage_export_enabled" field. It's identical to UsageExportEnabledEQ.
+func UsageExportEnabled(v bool) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldUsageExportEnabled, v))
+}
+
 // Username applies equality check predicate on the "username" field. It's identical to UsernameEQ.
 func Username(v string) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldUsername, v))
@@ -788,6 +793,16 @@ func PaymentDisabledEQ(v bool) predicate.User {
 // PaymentDisabledNEQ applies the NEQ predicate on the "payment_disabled" field.
 func PaymentDisabledNEQ(v bool) predicate.User {
 	return predicate.User(sql.FieldNEQ(FieldPaymentDisabled, v))
+}
+
+// UsageExportEnabledEQ applies the EQ predicate on the "usage_export_enabled" field.
+func UsageExportEnabledEQ(v bool) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldUsageExportEnabled, v))
+}
+
+// UsageExportEnabledNEQ applies the NEQ predicate on the "usage_export_enabled" field.
+func UsageExportEnabledNEQ(v bool) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldUsageExportEnabled, v))
 }
 
 // UsernameEQ applies the EQ predicate on the "username" field.

@@ -84598,6 +84598,7 @@ type UserMutation struct {
 	restrict_to_allowed_groups                *bool
 	restrict_public_groups                    *bool
 	payment_disabled                          *bool
+	usage_export_enabled                      *bool
 	username                                  *string
 	notes                                     *string
 	totp_secret_encrypted                     *string
@@ -85406,6 +85407,42 @@ func (m *UserMutation) OldPaymentDisabled(ctx context.Context) (v bool, err erro
 // ResetPaymentDisabled resets all changes to the "payment_disabled" field.
 func (m *UserMutation) ResetPaymentDisabled() {
 	m.payment_disabled = nil
+}
+
+// SetUsageExportEnabled sets the "usage_export_enabled" field.
+func (m *UserMutation) SetUsageExportEnabled(b bool) {
+	m.usage_export_enabled = &b
+}
+
+// UsageExportEnabled returns the value of the "usage_export_enabled" field in the mutation.
+func (m *UserMutation) UsageExportEnabled() (r bool, exists bool) {
+	v := m.usage_export_enabled
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUsageExportEnabled returns the old "usage_export_enabled" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldUsageExportEnabled(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUsageExportEnabled is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUsageExportEnabled requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUsageExportEnabled: %w", err)
+	}
+	return oldValue.UsageExportEnabled, nil
+}
+
+// ResetUsageExportEnabled resets all changes to the "usage_export_enabled" field.
+func (m *UserMutation) ResetUsageExportEnabled() {
+	m.usage_export_enabled = nil
 }
 
 // SetUsername sets the "username" field.
@@ -87497,7 +87534,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 29)
+	fields := make([]string, 0, 30)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -87539,6 +87576,9 @@ func (m *UserMutation) Fields() []string {
 	}
 	if m.payment_disabled != nil {
 		fields = append(fields, user.FieldPaymentDisabled)
+	}
+	if m.usage_export_enabled != nil {
+		fields = append(fields, user.FieldUsageExportEnabled)
 	}
 	if m.username != nil {
 		fields = append(fields, user.FieldUsername)
@@ -87621,6 +87661,8 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.RestrictPublicGroups()
 	case user.FieldPaymentDisabled:
 		return m.PaymentDisabled()
+	case user.FieldUsageExportEnabled:
+		return m.UsageExportEnabled()
 	case user.FieldUsername:
 		return m.Username()
 	case user.FieldNotes:
@@ -87688,6 +87730,8 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldRestrictPublicGroups(ctx)
 	case user.FieldPaymentDisabled:
 		return m.OldPaymentDisabled(ctx)
+	case user.FieldUsageExportEnabled:
+		return m.OldUsageExportEnabled(ctx)
 	case user.FieldUsername:
 		return m.OldUsername(ctx)
 	case user.FieldNotes:
@@ -87824,6 +87868,13 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPaymentDisabled(v)
+		return nil
+	case user.FieldUsageExportEnabled:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUsageExportEnabled(v)
 		return nil
 	case user.FieldUsername:
 		v, ok := value.(string)
@@ -88152,6 +88203,9 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldPaymentDisabled:
 		m.ResetPaymentDisabled()
+		return nil
+	case user.FieldUsageExportEnabled:
+		m.ResetUsageExportEnabled()
 		return nil
 	case user.FieldUsername:
 		m.ResetUsername()
