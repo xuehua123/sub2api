@@ -46,6 +46,8 @@ type User struct {
 	RestrictPublicGroups bool `json:"restrict_public_groups,omitempty"`
 	// PaymentDisabled holds the value of the "payment_disabled" field.
 	PaymentDisabled bool `json:"payment_disabled,omitempty"`
+	// UsageExportEnabled holds the value of the "usage_export_enabled" field.
+	UsageExportEnabled bool `json:"usage_export_enabled,omitempty"`
 	// Username holds the value of the "username" field.
 	Username string `json:"username,omitempty"`
 	// Notes holds the value of the "notes" field.
@@ -393,7 +395,7 @@ func (*User) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case user.FieldRestrictToAllowedGroups, user.FieldRestrictPublicGroups, user.FieldPaymentDisabled, user.FieldTotpEnabled, user.FieldReferralEnabled, user.FieldBalanceNotifyEnabled:
+		case user.FieldRestrictToAllowedGroups, user.FieldRestrictPublicGroups, user.FieldPaymentDisabled, user.FieldUsageExportEnabled, user.FieldTotpEnabled, user.FieldReferralEnabled, user.FieldBalanceNotifyEnabled:
 			values[i] = new(sql.NullBool)
 		case user.FieldBalance, user.FieldFrozenBalance, user.FieldBalanceNotifyThreshold, user.FieldTotalRecharged:
 			values[i] = new(sql.NullFloat64)
@@ -509,6 +511,12 @@ func (_m *User) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field payment_disabled", values[i])
 			} else if value.Valid {
 				_m.PaymentDisabled = value.Bool
+			}
+		case user.FieldUsageExportEnabled:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field usage_export_enabled", values[i])
+			} else if value.Valid {
+				_m.UsageExportEnabled = value.Bool
 			}
 		case user.FieldUsername:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -821,6 +829,9 @@ func (_m *User) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("payment_disabled=")
 	builder.WriteString(fmt.Sprintf("%v", _m.PaymentDisabled))
+	builder.WriteString(", ")
+	builder.WriteString("usage_export_enabled=")
+	builder.WriteString(fmt.Sprintf("%v", _m.UsageExportEnabled))
 	builder.WriteString(", ")
 	builder.WriteString("username=")
 	builder.WriteString(_m.Username)

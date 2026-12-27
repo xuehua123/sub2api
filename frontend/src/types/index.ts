@@ -93,6 +93,7 @@ export interface User {
   allowed_groups: number[] | null // Explicit group IDs; public IDs matter when restrict_public_groups is enabled
   restrict_to_allowed_groups?: boolean // Allow only exclusive groups authorized by balance grants, subscriptions, or entitlements
   payment_disabled?: boolean // User cannot open self-service payment pages or create payment orders
+  usage_export_enabled?: boolean // User can asynchronously export their own usage logs even when global user export is off
   balance_notify_enabled: boolean
   balance_notify_threshold: number | null
   balance_notify_extra_emails: NotifyEmailEntry[]
@@ -2250,6 +2251,7 @@ export interface UpdateUserRequest {
   restrict_to_allowed_groups?: boolean
   restrict_public_groups?: boolean
   payment_disabled?: boolean
+  usage_export_enabled?: boolean
   // 用户专属分组倍率配置 (group_id -> rate_multiplier | null)
   // null 表示删除该分组的专属倍率
   group_rates?: Record<number, number | null>

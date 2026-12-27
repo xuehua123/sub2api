@@ -87,4 +87,14 @@ describe('UserEditModal concurrency', () => {
     expect(showError).toHaveBeenCalledWith('admin.users.concurrencyNonNegative')
     expect(update).not.toHaveBeenCalled()
   })
+
+  it('toggles per-user usage_export_enabled and submits it in update payload', async () => {
+    const wrapper = mountModal(3)
+
+    await wrapper.get('[data-test="usage-export-enabled-toggle"]').trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(update).toHaveBeenCalledWith(7, expect.objectContaining({ usage_export_enabled: true }))
+  })
 })

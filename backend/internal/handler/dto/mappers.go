@@ -27,6 +27,7 @@ func UserFromServiceShallow(u *service.User) *User {
 		AllowedGroups:              u.AllowedGroups,
 		RestrictToAllowedGroups:    u.RestrictToAllowedGroups,
 		PaymentDisabled:            u.PaymentDisabled,
+		UsageExportEnabled:         u.UsageExportEnabled,
 		ReferralEnabled:            u.ReferralEnabled,
 		DefaultChatAPIKeyID:        u.DefaultChatAPIKeyID,
 		LastActiveAt:               u.LastActiveAt,

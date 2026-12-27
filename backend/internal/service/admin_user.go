@@ -144,6 +144,7 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 		RestrictToAllowedGroups: input.RestrictToAllowedGroups,
 		RestrictPublicGroups:    input.RestrictPublicGroups,
 		PaymentDisabled:         input.PaymentDisabled,
+		UsageExportEnabled:      input.UsageExportEnabled,
 	}
 	if err := user.SetPassword(input.Password); err != nil {
 		return nil, err
@@ -310,6 +311,11 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if input.PaymentDisabled != nil {
 		user.PaymentDisabled = *input.PaymentDisabled
 		fields.PaymentDisabled = true
+	}
+
+	if input.UsageExportEnabled != nil {
+		user.UsageExportEnabled = *input.UsageExportEnabled
+		fields.UsageExportEnabled = true
 	}
 
 	if input.ReferralEnabled != nil {

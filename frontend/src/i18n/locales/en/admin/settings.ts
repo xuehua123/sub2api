@@ -1386,7 +1386,7 @@ export default {
       },
       user_usage_export: {
         label: 'Allow regular users to export usage records',
-        description: 'Disabled by default. Admins can always use async usage export in the admin panel to test first; enable this toggle when ready to open the Export Data entry to regular users.',
+        description: 'Disabled by default (only admins and users individually granted permission in User Management → Edit User can export); enable this toggle to open the Export Data entry to all regular users.',
       },
       saveSettings: 'Save Settings',
       saving: 'Saving...',
