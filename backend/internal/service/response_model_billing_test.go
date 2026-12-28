@@ -676,6 +676,55 @@ func TestGatewayServiceRecordUsage_ResponseModelSkippedForSearchSurchargedReques
 	require.InDelta(t, want, userRepo.lastAmount, 1e-12)
 }
 
+func TestGatewayServiceRecordUsage_ResponseModelSkippedForGeminiGroundingRequest(t *testing.T) {
+	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+	userRepo := &openAIRecordUsageUserRepoStub{}
+	svc := newGatewayRecordUsageServiceForTest(usageRepo, userRepo, &openAIRecordUsageSubRepoStub{})
+	tokens := UsageTokens{InputTokens: 100, OutputTokens: 50}
+	cheaper, pricier, _, pricierCost := orderedResponseBillingModels(t, svc.billingService, tokens, anthropicCheapFixtureModel, anthropicPriceyFixtureModel)
+
+	searchPricePer1k := 35.0
+	const groundingQueries = 2
+	searchCost := svc.billingService.CalculateSearchCost(groundingQueries, &searchPricePer1k, 1.1)
+	require.NotNil(t, searchCost)
+	require.Greater(t, searchCost.ActualCost, 0.0)
+
+	err := svc.RecordUsage(context.Background(), &RecordUsageInput{
+		Result: &ForwardResult{
+			RequestID:                 "gateway_response_model_gemini_grounding_surcharge",
+			Usage:                     ClaudeUsage{InputTokens: 100, OutputTokens: 50},
+			Model:                     pricier,
+			UpstreamResponseModel:     cheaper,
+			geminiGroundingQueryCount: groundingQueries,
+			Duration:                  time.Second,
+		},
+		APIKey: &APIKey{
+			ID:    502,
+			Quota: 100,
+			Group: &Group{
+				ID:               802,
+				Platform:         PlatformGemini,
+				RateMultiplier:   1.1,
+				SearchPricePer1k: &searchPricePer1k,
+			},
+		},
+		User:    &User{ID: 602},
+		Account: &Account{ID: 702, Platform: PlatformGemini},
+		ChannelUsageFields: ChannelUsageFields{
+			ChannelID:          9,
+			OriginalModel:      pricier,
+			ChannelMappedModel: pricier,
+			BillingModelSource: BillingModelSourceResponse,
+		},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, usageRepo.lastLog)
+	want := pricierCost.ActualCost + searchCost.ActualCost
+	require.InDelta(t, want, usageRepo.lastLog.ActualCost, 1e-12)
+	require.InDelta(t, want, userRepo.lastAmount, 1e-12)
+}
+
 func TestOpenAIGatewayServiceRecordUsage_ResponseModelSkippedForSearchSurchargedRequest(t *testing.T) {
 	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
 	userRepo := &openAIRecordUsageUserRepoStub{}

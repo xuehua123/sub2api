@@ -2110,7 +2110,11 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 			return nil, err
 		}
 		applyLongCtx := applyLongContextBilling && !input.DisableModelLongContextPricing
-		breakdown := s.computeTokenBreakdown(input.Model, pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
+		policyModel := input.Model
+		if pricing.aliasTarget != "" {
+			policyModel = pricing.aliasTarget
+		}
+		breakdown := s.computeTokenBreakdown(policyModel, pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
 		applyCostBreakdownMultiplier(breakdown, maxReasoningEffortBillingMultiplier(input.Model, input.ReasoningEffort, pricing))
 		return breakdown, nil
 	}
@@ -2208,7 +2212,7 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	// 官方长上下文阶梯仅在无区间定价时应用（区间定价已包含上下文分层）。
 	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
 
-	breakdown := s.computeTokenBreakdown(input.Model, pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
+	breakdown := s.computeTokenBreakdown(policyModel, pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
 	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
 	applyCostBreakdownMultiplier(breakdown, maxReasoningEffortBillingMultiplier(input.Model, input.ReasoningEffort, pricing))
 	return breakdown, nil
@@ -2506,7 +2510,11 @@ func (s *BillingService) calculateCostInternalWithPolicy(
 		return nil, err
 	}
 
-	return s.computeTokenBreakdown(model, pricing, tokens, rateMultiplier, serviceTier, longContextBillingEnabled), nil
+	policyModel := model
+	if channelPricing == nil && pricing.aliasTarget != "" {
+		policyModel = pricing.aliasTarget
+	}
+	return s.computeTokenBreakdown(policyModel, pricing, tokens, rateMultiplier, serviceTier, longContextBillingEnabled), nil
 }
 
 // applyModelSpecificPricingPolicy 对目录数据做模型特定修正：DeepSeek 官方价

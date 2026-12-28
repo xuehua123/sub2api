@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+
 -- Match the 8K pricing tier added in 253 while preserving the video exemptions.
 ALTER TABLE usage_logs
     DROP CONSTRAINT IF EXISTS usage_logs_image_billing_size_check;

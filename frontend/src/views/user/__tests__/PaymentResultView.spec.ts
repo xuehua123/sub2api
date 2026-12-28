@@ -14,6 +14,7 @@ const verifyOrderPublic = vi.hoisted(() => vi.fn())
 const resolveOrderPublicByResumeToken = vi.hoisted(() => vi.fn())
 const refreshUser = vi.hoisted(() => vi.fn())
 const fetchActiveSubscriptions = vi.hoisted(() => vi.fn())
+const fetchEntitlements = vi.hoisted(() => vi.fn())
 const session = vi.hoisted(() => ({ authenticated: true }))
 
 vi.mock('vue-router', async () => {
@@ -49,7 +50,7 @@ vi.mock('@/stores/auth', () => ({
 }))
 
 vi.mock('@/stores/subscriptions', () => ({
-  useSubscriptionStore: () => ({ fetchActiveSubscriptions }),
+  useSubscriptionStore: () => ({ fetchActiveSubscriptions, fetchEntitlements }),
 }))
 
 vi.mock('@/api/payment', () => ({
@@ -111,6 +112,7 @@ describe('PaymentResultView', () => {
     refreshUser.mockResolvedValue({})
     session.authenticated = true
     fetchActiveSubscriptions.mockReset().mockResolvedValue([])
+    fetchEntitlements.mockReset().mockResolvedValue([])
     window.localStorage.clear()
   })
 
@@ -275,6 +277,7 @@ describe('PaymentResultView', () => {
     expect(resolveOrderPublicByResumeToken).toHaveBeenCalledTimes(3)
     expect(refreshUser).toHaveBeenCalledTimes(1)
     expect(fetchActiveSubscriptions).not.toHaveBeenCalled()
+    expect(fetchEntitlements).not.toHaveBeenCalled()
   })
 
   it.each([true, false])('refreshes a fulfilled subscription only when logged in (%s)', async (authenticated) => {
@@ -286,7 +289,36 @@ describe('PaymentResultView', () => {
     const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
     await flushPromises()
     expect(fetchActiveSubscriptions).toHaveBeenCalledTimes(authenticated ? 1 : 0)
-    if (authenticated) expect(fetchActiveSubscriptions).toHaveBeenCalledWith(true)
+    expect(fetchEntitlements).toHaveBeenCalledTimes(authenticated ? 1 : 0)
+    if (authenticated) {
+      expect(fetchActiveSubscriptions).toHaveBeenCalledWith(true)
+      expect(fetchEntitlements).toHaveBeenCalledWith(true)
+    }
+    expect(refreshUser).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('payment.result.success')
+  })
+
+  it('refreshes subscriptions and entitlements for legacy public verify with order_type=subscription query', async () => {
+    session.authenticated = true
+    routeState.query = {
+      out_trade_no: 'sub2_legacy_sub',
+      trade_status: 'TRADE_SUCCESS',
+      order_type: 'subscription',
+    }
+    verifyOrderPublic.mockResolvedValueOnce({
+      data: {
+        out_trade_no: 'sub2_legacy_sub',
+        status: 'COMPLETED',
+        amount: 29,
+        pay_amount: 29,
+        payment_type: 'alipay',
+      },
+    })
+    const wrapper = mount(PaymentResultView, { global: { stubs: { OrderStatusBadge: true } } })
+    await flushPromises()
+    expect(verifyOrderPublic).toHaveBeenCalledWith('sub2_legacy_sub')
+    expect(fetchActiveSubscriptions).toHaveBeenCalledWith(true)
+    expect(fetchEntitlements).toHaveBeenCalledWith(true)
     expect(refreshUser).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('payment.result.success')
   })

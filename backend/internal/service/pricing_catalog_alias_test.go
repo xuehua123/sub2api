@@ -89,3 +89,60 @@ func TestPricingCatalogAliasDeepSeekPolicy(t *testing.T) {
 		require.Equal(t, cost("deepseek-v4-pro"), cost("deepseek-pro-latest"))
 	}
 }
+
+func TestPricingCatalogAliasAppliesTargetTierAndFastPolicies(t *testing.T) {
+	cfg := &config.Config{}
+	svc := NewPricingService(cfg, nil)
+	data, err := svc.parsePricingData([]byte(`{
+		"claude-opus-fast-alias":{"alias_of":"claude-opus-4-6"},
+		"claude-opus-4-6":{"input_cost_per_token":0.000015,"output_cost_per_token":0.000075},
+		"gpt-54-alias":{"alias_of":"gpt-5.4"},
+		"gpt-5.4":{"input_cost_per_token":0.0000025,"output_cost_per_token":0.000015,"input_cost_per_token_priority":0.000005,"output_cost_per_token_priority":0.00003,"input_cost_per_token_above_272k_tokens":0.000005,"output_cost_per_token_above_272k_tokens":0.0000225}
+	}`))
+	require.NoError(t, err)
+	svc.pricingData = data
+	billing := NewBillingService(cfg, svc)
+	resolver := NewModelPricingResolver(nil, billing)
+
+	// Anthropic fast speed=2x must apply equally to alias_of claude-opus-4-6.
+	fastTokens := UsageTokens{InputTokens: 1000, OutputTokens: 500}
+	targetFast, err := billing.CalculateCostUnified(CostInput{
+		Ctx: context.Background(), Model: "claude-opus-4-6",
+		Tokens: fastTokens, RateMultiplier: 1, ServiceTier: "fast", Resolver: resolver,
+	})
+	require.NoError(t, err)
+	aliasFast, err := billing.CalculateCostUnified(CostInput{
+		Ctx: context.Background(), Model: "claude-opus-fast-alias",
+		Tokens: fastTokens, RateMultiplier: 1, ServiceTier: "fast", Resolver: resolver,
+	})
+	require.NoError(t, err)
+	require.Equal(t, targetFast.TotalCost, aliasFast.TotalCost)
+
+	// Legacy CalculateCostWithServiceTier and Resolver-less CalculateCostUnified must also apply target policy.
+	legacyTargetFast, err := billing.CalculateCostWithServiceTier("claude-opus-4-6", fastTokens, 1, "fast")
+	require.NoError(t, err)
+	legacyAliasFast, err := billing.CalculateCostWithServiceTier("claude-opus-fast-alias", fastTokens, 1, "fast")
+	require.NoError(t, err)
+	require.Equal(t, legacyTargetFast.TotalCost, legacyAliasFast.TotalCost)
+
+	noResolverAliasFast, err := billing.CalculateCostUnified(CostInput{
+		Ctx: context.Background(), Model: "claude-opus-fast-alias",
+		Tokens: fastTokens, RateMultiplier: 1, ServiceTier: "fast",
+	})
+	require.NoError(t, err)
+	require.Equal(t, targetFast.TotalCost, noResolverAliasFast.TotalCost)
+
+	// GPT-5.4 priority >272K must apply target long-context policy equally to alias_of gpt-5.4.
+	longCtxTokens := UsageTokens{InputTokens: 300_000, OutputTokens: 1000}
+	targetGPT54, err := billing.CalculateCostUnified(CostInput{
+		Ctx: context.Background(), Model: "gpt-5.4",
+		Tokens: longCtxTokens, RateMultiplier: 1, ServiceTier: "priority", Resolver: resolver,
+	})
+	require.NoError(t, err)
+	aliasGPT54, err := billing.CalculateCostUnified(CostInput{
+		Ctx: context.Background(), Model: "gpt-54-alias",
+		Tokens: longCtxTokens, RateMultiplier: 1, ServiceTier: "priority", Resolver: resolver,
+	})
+	require.NoError(t, err)
+	require.Equal(t, targetGPT54.TotalCost, aliasGPT54.TotalCost)
+}

@@ -219,9 +219,12 @@ function refreshAfterFulfillment(nextOrder: ResolvedOrder | null): void {
     return
   }
   fulfillmentRefreshStarted = true
-  if ('order_type' in nextOrder && nextOrder.order_type === 'subscription') {
+  if (isSubscriptionOrderFor(nextOrder)) {
     if (authStore.isAuthenticated) {
       void subscriptionStore.fetchActiveSubscriptions(true).catch(() => {
+        // A refresh failure must not change the confirmed order status.
+      })
+      void subscriptionStore.fetchEntitlements(true).catch(() => {
         // A refresh failure must not change the confirmed order status.
       })
     }
@@ -286,10 +289,14 @@ function readRouteQueryString(key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
-function isSubscriptionOrder(): boolean {
-  return order.value && 'order_type' in order.value
-    ? order.value.order_type === 'subscription'
+function isSubscriptionOrderFor(target: ResolvedOrder | null): boolean {
+  return target && 'order_type' in target
+    ? target.order_type === 'subscription'
     : readRouteQueryString('order_type') === 'subscription'
+}
+
+function isSubscriptionOrder(): boolean {
+  return isSubscriptionOrderFor(order.value)
 }
 
 function restoreRecoverySnapshot(context: {
