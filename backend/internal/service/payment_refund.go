@@ -238,7 +238,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		amt = o.Amount
 	}
 	orderCurrency := PaymentOrderCurrency(o)
-	if amt-o.Amount > paymentAmountToleranceForCurrency(orderCurrency) {
+	if paymentAmountExceedsByMoreThanTolerance(amt, o.Amount, orderCurrency) {
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
@@ -1291,7 +1291,7 @@ func refundOrderCoversPlan(order *dbent.PaymentOrder, p *RefundPlan) bool {
 		return false
 	}
 	components := paymentOrderReversalComponents(order)
-	return components.ProviderRefundAmount+paymentAmountToleranceForCurrency(PaymentOrderCurrency(order)) >= roundMoney(p.RefundAmount)
+	return !paymentAmountExceedsByMoreThanTolerance(roundMoney(p.RefundAmount), components.ProviderRefundAmount, PaymentOrderCurrency(order))
 }
 
 func (s *PaymentService) refundCompletedExternally(ctx context.Context, order *dbent.PaymentOrder, p *RefundPlan) bool {
@@ -1419,8 +1419,7 @@ func refundClaimMatchesPlan(current *dbent.PaymentOrder, p *RefundPlan) bool {
 	if !ok {
 		return false
 	}
-	tolerance := paymentAmountToleranceForCurrency(PaymentOrderCurrency(current))
-	if math.Abs(roundMoney(detail.RefundAmount)-roundMoney(p.RefundAmount)) > tolerance {
+	if paymentAmountDiffExceedsTolerance(roundMoney(detail.RefundAmount), roundMoney(p.RefundAmount), PaymentOrderCurrency(current)) {
 		return false
 	}
 	detailID := strings.TrimSpace(detail.ProviderRefundID)

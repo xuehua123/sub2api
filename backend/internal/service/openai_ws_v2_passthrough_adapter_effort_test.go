@@ -52,11 +52,40 @@ func TestWSPassthroughUsageMeta_CurrentFrameSuffixOverridesSessionFallback(t *te
 	meta := newOpenAIWSPassthroughUsageMeta("gpt-5.6-low", []byte(`{"type":"response.create","model":"gpt-5.6-low"}`))
 
 	currentFrame := []byte(`{"type":"response.create","model":"gpt-5.6-high"}`)
-	meta.captureRequestedReasoningEffort(currentFrame)
+	meta.captureRequestedReasoningEffort(currentFrame, "gpt-5.6-high")
 	meta.updateFromResponseCreate(currentFrame, "upstream-gpt-5.6-high", "gpt-5.6-high")
 
 	requested := meta.requestedReasoningEffort.Load()
 	require.NotNil(t, requested)
 	require.Equal(t, "high", *requested)
 	require.Equal(t, "gpt-5.6-high", meta.failureModel("gpt-5.6-low"), "failure attribution must use the accepted current turn upstream model")
+}
+
+func TestWSPassthroughUsageMeta_GPT63PersistentAndDowngradedAlias(t *testing.T) {
+	original := []byte(`{"type":"response.create","model":"public","reasoning":{"effort":"disabled"}}`)
+	downgraded := []byte(`{"type":"response.create","model":"gpt-6.3-astra","reasoning":{"effort":"high"}}`)
+
+	meta := newOpenAIWSPassthroughUsageMeta("public", original)
+	meta.initFromFirstFrame(downgraded, "gpt-6.3-astra")
+	meta.captureRequestedReasoningEffort(original, "gpt-6.3-astra")
+
+	require.NotNil(t, meta.requestedReasoningEffort.Load())
+	require.Equal(t, "persistent", *meta.requestedReasoningEffort.Load())
+	require.NotNil(t, meta.reasoningEffort.Load())
+	require.Equal(t, "high", *meta.reasoningEffort.Load())
+
+	// Unbounded follow-up turn omitting model with experimental.persistent
+	followUp := []byte(`{"type":"response.create","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`)
+	meta.captureRequestedReasoningEffort(followUp, "gpt-6.3-astra", "public")
+	meta.updateFromResponseCreate(followUp, "gpt-6.3-astra", "public")
+
+	require.NotNil(t, meta.requestedReasoningEffort.Load())
+	require.Equal(t, "persistent", *meta.requestedReasoningEffort.Load())
+	require.NotNil(t, meta.reasoningEffort.Load())
+	require.Equal(t, "persistent", *meta.reasoningEffort.Load())
+
+	// Follow-up turn without explicit effort mapped to suffix model must NOT leak admin suffix into requested effort.
+	plainFollowUp := []byte(`{"type":"response.create","model":"public","input":"hi"}`)
+	meta.captureRequestedReasoningEffort(plainFollowUp, "gpt-5.4-max", "public")
+	require.Nil(t, meta.requestedReasoningEffort.Load())
 }
