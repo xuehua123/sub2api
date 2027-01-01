@@ -271,7 +271,7 @@ func selectOpenAIAccountByImageSizePasses(ctx context.Context, selectFn openAIAc
 				waiting, waitingDecision = selection, decision
 			}
 			queuedIDs[selection.Account.ID] = struct{}{}
-		case err != nil && !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts):
+		case err != nil && (errors.Is(err, ErrChannelModelRestricted) || (!errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts))):
 			if waiting != nil {
 				return finish(waiting, waitingDecision, nil)
 			}

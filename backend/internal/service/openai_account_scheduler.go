@@ -2366,7 +2366,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 	if err == nil || openAIProxyStreamQuarantineBypassed(selectionCtx) {
 		return selection, decision, err
 	}
-	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
+	if errors.Is(err, ErrChannelModelRestricted) || (!errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts)) {
 		return selection, decision, err
 	}
 	// The circuit only ever quarantines PlatformOpenAI accounts.
@@ -2386,7 +2386,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 				}
 				return selection, decision, nil
 			}
-			if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
+			if errors.Is(err, ErrChannelModelRestricted) || (!errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts)) {
 				return selection, decision, err
 			}
 		}
@@ -2404,7 +2404,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 				}
 				return selection, decision, nil
 			}
-			if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
+			if errors.Is(err, ErrChannelModelRestricted) || (!errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts)) {
 				return selection, decision, err
 			}
 		}

@@ -1613,6 +1613,8 @@ const toggleDimension = (dim: UsageExportSummaryDimension) => {
   }
 }
 
+let isUnmounted = false
+
 const stopPolling = () => {
   if (pollTimer !== null) {
     clearInterval(pollTimer)
@@ -1621,7 +1623,7 @@ const stopPolling = () => {
 }
 
 const syncPolling = () => {
-  if (props.show && hasActiveTasks.value) {
+  if (!isUnmounted && props.show && hasActiveTasks.value) {
     if (pollTimer === null) {
       pollTimer = setInterval(() => {
         void loadTasks(true)
@@ -1633,6 +1635,7 @@ const syncPolling = () => {
 }
 
 const loadTasks = async (silent = false) => {
+  if (isUnmounted) return
   const seq = ++requestSeq
   if (!silent) tasksLoading.value = true
   try {
@@ -1640,7 +1643,7 @@ const loadTasks = async (silent = false) => {
       props.scope === 'admin'
         ? await usageExportAPI.listAdminExportTasks(tasksPage.value, tasksPageSize.value)
         : await usageExportAPI.listUserExportTasks(tasksPage.value, tasksPageSize.value)
-    if (seq !== requestSeq) return
+    if (isUnmounted || seq !== requestSeq) return
     loadError.value = ''
     tasks.value = res.items || []
     tasksTotal.value = res.total || 0
@@ -1648,7 +1651,7 @@ const loadTasks = async (silent = false) => {
     emit('activeCountChange', activeCount)
 
     // 刚提交的快速汇总任务若在打开窗口期间秒级完成，自动拉起浏览器下载
-    if (pendingAutoDownloadTaskId.value !== null) {
+    if (props.show && !isUnmounted && pendingAutoDownloadTaskId.value !== null) {
       const target = tasks.value.find((item) => item.id === pendingAutoDownloadTaskId.value)
       if (target && target.status === 'succeeded') {
         pendingAutoDownloadTaskId.value = null
@@ -1658,7 +1661,7 @@ const loadTasks = async (silent = false) => {
       }
     }
   } catch (error: any) {
-    if (!silent) {
+    if (!silent && !isUnmounted) {
       loadError.value = error?.message || t('usage.failedToLoad')
       console.error('Failed to load export tasks:', error)
     }
@@ -1720,12 +1723,14 @@ const submitExport = async () => {
         ? await usageExportAPI.createAdminExportTask(payload as CreateAdminUsageExportRequest)
         : await usageExportAPI.createUserExportTask(payload)
 
-    if (created.export_type === 'summary') {
+    if (created.export_type === 'summary' && props.show && !isUnmounted) {
       pendingAutoDownloadTaskId.value = created.id
     }
     tasksPage.value = 1
     appStore.showSuccess(t('usage.exportCenter.createdSuccess'))
-    await loadTasks()
+    if (props.show && !isUnmounted) {
+      await loadTasks()
+    }
   } catch (error: any) {
     const msg = error?.message || t('usage.exportFailed')
     appStore.showError(msg)
@@ -1754,6 +1759,9 @@ const downloadTask = async (task: UsageExportTask) => {
 const cancelTask = async (task: UsageExportTask) => {
   if (cancelingTaskId.value !== null) return
   cancelingTaskId.value = task.id
+  if (pendingAutoDownloadTaskId.value === task.id) {
+    pendingAutoDownloadTaskId.value = null
+  }
   try {
     if (props.scope === 'admin') {
       await usageExportAPI.cancelAdminExportTask(task.id)
@@ -1761,7 +1769,9 @@ const cancelTask = async (task: UsageExportTask) => {
       await usageExportAPI.cancelUserExportTask(task.id)
     }
     appStore.showInfo(t('usage.exportCancelled'))
-    await loadTasks(true)
+    if (props.show && !isUnmounted) {
+      await loadTasks(true)
+    }
   } catch (error: any) {
     appStore.showError(error?.message || t('common.error'))
   } finally {
@@ -1881,6 +1891,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isUnmounted = true
+  requestSeq++
+  pendingAutoDownloadTaskId.value = null
   document.removeEventListener('click', onDocumentClick)
   if (userSearchTimer) clearTimeout(userSearchTimer)
   if (apiKeySearchTimer) clearTimeout(apiKeySearchTimer)

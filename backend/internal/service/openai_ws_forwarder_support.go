@@ -493,7 +493,14 @@ func (s *OpenAIGatewayService) handleOpenAIWSIngressDialFailure(
 		// pass both directly to handleOpenAIAccountUpstreamError (do NOT route through
 		// persistOpenAIWSRateLimitSignal, which strips headers when responseBody is non-empty).
 		shouldDisable := s.handleOpenAIAccountUpstreamError(ctx, account, http.StatusTooManyRequests, respHeaders, respBody, canonicalModel)
-		return s.newOpenAIAccountFailoverError(account, http.StatusTooManyRequests, respHeaders, respBody, strings.TrimSpace(err.Error()), shouldDisable, false), true
+		if allowCrossAccountFailover {
+			return s.newOpenAIAccountFailoverError(account, http.StatusTooManyRequests, respHeaders, respBody, strings.TrimSpace(err.Error()), shouldDisable, false), true
+		}
+		return NewOpenAIWSClientCloseError(
+			coderws.StatusTryAgainLater,
+			"upstream rate limit exceeded, please retry later",
+			err,
+		), true
 	}
 
 	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {

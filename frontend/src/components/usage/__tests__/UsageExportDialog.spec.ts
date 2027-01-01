@@ -451,4 +451,75 @@ describe('UsageExportDialog', () => {
     expect(sent.request_type).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('does not start polling after unmount when an in-flight task list request resolves late', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveList!: (value: any) => void
+      listUserExportTasks.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveList = resolve
+          })
+      )
+
+      const wrapper = mount(UsageExportDialog, {
+        props: {
+          show: true,
+          scope: 'user',
+          startDate: '2026-12-01',
+          endDate: '2026-12-07',
+          filters: {}
+        },
+        global: {
+          stubs: {
+            BaseDialog: BaseDialogStub,
+            Pagination: true,
+            Select: SelectStub
+          }
+        }
+      })
+
+      expect(listUserExportTasks).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+
+      resolveList({
+        items: [
+          {
+            id: 201,
+            scope: 'user',
+            export_type: 'detail',
+            lane: 'slow',
+            format: 'csv',
+            status: 'running',
+            created_by: 7,
+            filters: { start_time: '2026-12-01T00:00:00Z', end_time: '2026-12-08T00:00:00Z' },
+            summary_group_by: [],
+            timezone: 'Asia/Shanghai',
+            snapshot_end_at: '2026-12-08T00:00:00Z',
+            estimated_rows: 100,
+            exported_rows: 10,
+            progress_pct: 10,
+            storage_driver: 'local',
+            file_size_bytes: 0,
+            part_count: 1,
+            read_source: 'replica',
+            created_at: '2026-12-08T00:00:00Z',
+            updated_at: '2026-12-08T00:00:00Z'
+          }
+        ],
+        total: 1,
+        page: 1,
+        page_size: 6,
+        pages: 1
+      })
+      await flushPromises()
+
+      vi.advanceTimersByTime(10000)
+      await flushPromises()
+      expect(listUserExportTasks).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

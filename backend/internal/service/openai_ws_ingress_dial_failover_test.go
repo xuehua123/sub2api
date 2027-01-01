@@ -292,6 +292,21 @@ func TestHandleOpenAIWSIngressDialFailure_CrossAccountFailoverMatrix(t *testing.
 		require.True(t, handledTimeout)
 		require.ErrorAs(t, mappedTimeout, &closeErr)
 		require.Equal(t, coderws.StatusTryAgainLater, closeErr.StatusCode())
+
+		mapped429, handled429 := svc.handleOpenAIWSIngressDialFailure(
+			context.Background(), newGinCtx(), account, "gpt-5.4",
+			&openAIWSDialError{
+				StatusCode:   http.StatusTooManyRequests,
+				ResponseBody: []byte(`{"error":{"type":"rate_limit_error","message":"rate limit exceeded"}}`),
+				Err:          errors.New("429"),
+			},
+			false, false,
+		)
+		require.True(t, handled429)
+		var failoverErr *UpstreamFailoverError
+		require.False(t, errors.As(mapped429, &failoverErr), "turn 2+ 429 dial failure must not return UpstreamFailoverError and replay turn 1")
+		require.ErrorAs(t, mapped429, &closeErr)
+		require.Equal(t, coderws.StatusTryAgainLater, closeErr.StatusCode())
 	})
 
 	t.Run("http_429_dial_preserves_real_handshake_headers_even_with_json_body", func(t *testing.T) {
