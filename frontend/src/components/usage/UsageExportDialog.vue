@@ -1614,6 +1614,7 @@ const toggleDimension = (dim: UsageExportSummaryDimension) => {
 }
 
 let isUnmounted = false
+let dialogSessionSeq = 0
 
 const stopPolling = () => {
   if (pollTimer !== null) {
@@ -1661,7 +1662,7 @@ const loadTasks = async (silent = false) => {
       }
     }
   } catch (error: any) {
-    if (!silent && !isUnmounted) {
+    if (!silent && !isUnmounted && props.show && seq === requestSeq) {
       loadError.value = error?.message || t('usage.failedToLoad')
       console.error('Failed to load export tasks:', error)
     }
@@ -1715,6 +1716,7 @@ const buildCreatePayload = (): CreateUserUsageExportRequest | CreateAdminUsageEx
 
 const submitExport = async () => {
   if (!canSubmit.value || submitting.value) return
+  const session = dialogSessionSeq
   submitting.value = true
   try {
     const payload = buildCreatePayload()
@@ -1723,12 +1725,12 @@ const submitExport = async () => {
         ? await usageExportAPI.createAdminExportTask(payload as CreateAdminUsageExportRequest)
         : await usageExportAPI.createUserExportTask(payload)
 
-    if (created.export_type === 'summary' && props.show && !isUnmounted) {
-      pendingAutoDownloadTaskId.value = created.id
-    }
-    tasksPage.value = 1
     appStore.showSuccess(t('usage.exportCenter.createdSuccess'))
-    if (props.show && !isUnmounted) {
+    if (!isUnmounted && props.show && session === dialogSessionSeq) {
+      if (created.export_type === 'summary') {
+        pendingAutoDownloadTaskId.value = created.id
+      }
+      tasksPage.value = 1
       await loadTasks()
     }
   } catch (error: any) {
@@ -1758,6 +1760,7 @@ const downloadTask = async (task: UsageExportTask) => {
 
 const cancelTask = async (task: UsageExportTask) => {
   if (cancelingTaskId.value !== null) return
+  const session = dialogSessionSeq
   cancelingTaskId.value = task.id
   if (pendingAutoDownloadTaskId.value === task.id) {
     pendingAutoDownloadTaskId.value = null
@@ -1769,7 +1772,7 @@ const cancelTask = async (task: UsageExportTask) => {
       await usageExportAPI.cancelUserExportTask(task.id)
     }
     appStore.showInfo(t('usage.exportCancelled'))
-    if (props.show && !isUnmounted) {
+    if (!isUnmounted && props.show && session === dialogSessionSeq) {
       await loadTasks(true)
     }
   } catch (error: any) {
@@ -1874,11 +1877,15 @@ const formatBytes = (bytes: number): string => {
 watch(
   () => props.show,
   (visible) => {
+    dialogSessionSeq++
     if (visible) {
       syncFromProps()
       tasksPage.value = 1
       void loadTasks()
     } else {
+      requestSeq++
+      tasksLoading.value = false
+      loadError.value = ''
       stopPolling()
       pendingAutoDownloadTaskId.value = null
     }
@@ -1892,6 +1899,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   isUnmounted = true
+  dialogSessionSeq++
   requestSeq++
   pendingAutoDownloadTaskId.value = null
   document.removeEventListener('click', onDocumentClick)

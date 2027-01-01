@@ -522,4 +522,87 @@ describe('UsageExportDialog', () => {
       vi.useRealTimers()
     }
   })
+
+  it('ignores stale rejected loadTasks error and does not re-arm auto-download across close/reopen', async () => {
+    let rejectFirstList!: (reason?: unknown) => void
+    let resolveCreate!: (value: any) => void
+    listUserExportTasks
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirstList = reject
+          })
+      )
+      .mockResolvedValue({
+        items: [
+          {
+            id: 301,
+            scope: 'user',
+            export_type: 'summary',
+            lane: 'fast',
+            format: 'csv',
+            status: 'succeeded',
+            created_by: 7,
+            filters: { start_time: '2026-12-01T00:00:00Z', end_time: '2026-12-08T00:00:00Z' },
+            summary_group_by: ['day'],
+            timezone: 'Asia/Shanghai',
+            snapshot_end_at: '2026-12-08T00:00:00Z',
+            estimated_rows: 1,
+            exported_rows: 1,
+            progress_pct: 100,
+            storage_driver: 'local',
+            file_size_bytes: 64,
+            part_count: 1,
+            read_source: 'replica',
+            created_at: '2026-12-08T00:00:00Z',
+            updated_at: '2026-12-08T00:00:01Z'
+          }
+        ],
+        total: 1,
+        page: 1,
+        page_size: 6,
+        pages: 1
+      })
+    createUserExportTask.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve
+        })
+    )
+
+    const wrapper = mount(UsageExportDialog, {
+      props: {
+        show: true,
+        scope: 'user',
+        startDate: '2026-12-01',
+        endDate: '2026-12-07',
+        filters: {}
+      },
+      global: {
+        stubs: {
+          BaseDialog: BaseDialogStub,
+          Pagination: true,
+          Select: SelectStub
+        }
+      }
+    })
+
+    // Start submit in session 1, then close & reopen into session 2 before either resolves.
+    const submitBtn = wrapper.findAll('button').find((b) => b.text() === 'usage.exportCenter.submitSummary')!
+    await submitBtn.trigger('click')
+    await wrapper.setProps({ show: false })
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+
+    // Stale rejection from session 1 must not display an error banner over session 2.
+    rejectFirstList(new Error('stale network error'))
+    // Session 1 creation resolving during session 2 must not re-arm auto-download.
+    resolveCreate({ id: 301, export_type: 'summary' })
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('stale network error')
+    expect(createUserExportDownloadURL).not.toHaveBeenCalled()
+    expect(triggerNativeExportDownload).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
 })
