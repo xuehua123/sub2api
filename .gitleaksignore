@@ -119,8 +119,8 @@ index/backend/internal/repository/migrations_runner_checksum_test.go:generic-api
 index/backend/internal/repository/ops_repo_preagg.go:generic-api-key:208
 index/backend/internal/repository/ops_repo_preagg.go:generic-api-key:321
 index/backend/internal/service/batch_image_provider_vertex_test.go:private-key:237
-index/backend/internal/service/content_moderation_test.go:generic-api-key:441
-index/backend/internal/service/content_moderation_test.go:jwt:441
+index/backend/internal/service/content_moderation_test.go:generic-api-key:444
+index/backend/internal/service/content_moderation_test.go:jwt:444
 index/backend/internal/service/gateway_beta_test.go:generic-api-key:105
 index/backend/internal/service/gateway_beta_test.go:generic-api-key:115
 index/backend/internal/service/gateway_beta_test.go:generic-api-key:13
@@ -179,8 +179,8 @@ worktree/backend/internal/repository/migrations_runner_checksum_test.go:generic-
 worktree/backend/internal/repository/ops_repo_preagg.go:generic-api-key:208
 worktree/backend/internal/repository/ops_repo_preagg.go:generic-api-key:321
 worktree/backend/internal/service/batch_image_provider_vertex_test.go:private-key:237
-worktree/backend/internal/service/content_moderation_test.go:generic-api-key:441
-worktree/backend/internal/service/content_moderation_test.go:jwt:441
+worktree/backend/internal/service/content_moderation_test.go:generic-api-key:444
+worktree/backend/internal/service/content_moderation_test.go:jwt:444
 worktree/backend/internal/service/gateway_beta_test.go:generic-api-key:105
 worktree/backend/internal/service/gateway_beta_test.go:generic-api-key:115
 worktree/backend/internal/service/gateway_beta_test.go:generic-api-key:13
